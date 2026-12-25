@@ -1,0 +1,649 @@
+import * as THREE from 'three';
+import { bootCompile } from './BootCompile.js';
+import { pendingOriginalMaps } from './BotTextures.js';
+import { particleGeometry } from './ParticleGeometry.js';
+import { watchPreparation } from './FrameStalls.js';
+
+// Poll the fence without blocking the loading UI. Give up after the
+// deadline so that an unresponsive fence cannot strand the loader.
+export async function waitForUploads(gl, budget = 5000, current) {
+  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (!sync) return;
+  try {
+    gl.flush();
+    const deadline = performance.now() + budget;
+    while (performance.now() < deadline && (!current || current())) {
+      const result = gl.clientWaitSync(sync, 0, 0);
+      if (result !== gl.TIMEOUT_EXPIRED) return result === gl.ALREADY_SIGNALED || result === gl.CONDITION_SATISFIED;
+      await new Promise(resolve => setTimeout(resolve, 16));
+    }
+  } finally {
+    gl.deleteSync(sync);
+  }
+}
+
+// Prime the actual skinned material variants with the world lighting. The
+// actor roster doesn't exist during loading, so compile on a detached copy
+// without creating an animation mixer, a physics actor or a shadow caster.
+export async function prepareFrame(game, keys) {
+  const { renderer: view, charTemplate, viewmodel, materials } = game;
+  const r = view.renderer, gl = r.getContext(), epoch = r.info;
+  // A restored context has fresh capabilities and cannot resume this launch.
+  const current = () => !game.recovery?.blocked && r.info === epoch;
+  if (!current()) return;
+  const actor = charTemplate.scene.clone();
+  const textures = new Set();
+  const skin = m => {
+    const material = charTemplate.materials.enemy[m.name || m.uuid] || m;
+    materials.applyIndoor(material);
+    collectMaps(material, textures);
+    return material;
+  };
+  actor.traverse(o => {
+    if (o.isMesh) o.material = Array.isArray(o.material) ? o.material.map(skin) : skin(o.material);
+  });
+  // Dormant animation-only skeletons are detached. Static fallback arms remain attached.
+  for (const rig of viewmodel.rigs.values()) collectTextures(rig.root, textures);
+  collectTextures(view.scene, textures);
+  for (const mat of Object.values(charTemplate.materials.friendly)) collectMaps(mat, textures);
+
+  // Let earlier world jobs drain while optional models stream in. On
+  // software drivers shader linking can complete long before the GPU.
+  await waitForUploads(gl, 5000, current);
+  if (!current()) return;
+  // Props reuse the same materials and attributes after geometry batching.
+  // Once geometry is ready, use the published roster. Its only visual
+  // can be a fallback outside the usual model list.
+  const roster = game._rigsReady ? charTemplate.botProps?.keys() : null;
+  game.pendingPropKeys = [];
+  for (const key of roster ?? keys) {
+    const source = game.gunModels.src[key];
+    if (!source) { game.pendingPropKeys.push(key); continue; }
+    // Only compile the shaders. Uploading every optional texture would
+    // keep hundreds of megabytes resident even in the solo range.
+    actor.add(source.clone());
+  }
+  // PracticeGallery first appears after Play. Include its mapped basic
+  // shader in the HDR compile, without building or uploading its canvas.
+  const galleryMap = new THREE.Texture();
+  galleryMap.colorSpace = THREE.SRGBColorSpace;
+  // Three includes the presence of position and normal in the program key.
+  const panel = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([], 3));
+  actor.add(new THREE.Mesh(panel, new THREE.MeshBasicMaterial({ map: galleryMap })));
+  const target = r.getRenderTarget(), face = r.getActiveCubeFace(), mip = r.getActiveMipmapLevel();
+  try {
+    r.setRenderTarget(view.composer.inputBuffer);
+    if (!await bootCompile(r, () => {
+      r.compile(actor, view.camera, view.scene);
+      if (r.shadowMap?.enabled) r.compile(actorShadows(view), view.camera);
+    }, current)) return;
+  } finally {
+    if (r.info === epoch) r.setRenderTarget(target, face, mip);
+  }
+
+  // Three r186 queries the program log, uniforms and attributes lazily
+  // together. Pay that cost here and yield to the loading UI between batches.
+  await inBatches(epoch.programs, program => program.getUniforms(), current);
+  await inBatches(textures, texture => r.initTexture(texture), current);
+  if (!current()) return;
+  // A material-only compile skips postprocessing and depth passes. Draw
+  // once before a scope or probe can sample the global shadow map.
+  view.render(0);
+  // Hidden cards and draws with zero instances never reach the GPU driver.
+  // Submit representative draws before the existing nonblocking boot fence.
+  if (current() && game.effects && viewmodel.flash) drawFirstEffects(game);
+  // A linked program still pays first-draw driver costs on SwiftShader.
+  // Prime just the lower body in the bind pose before the existing fence.
+  // This also covers Range, which never requests a bot roster.
+  if (current() && needsActorPreview(view)) {
+    const preview = actorPreview(view);
+    if (view.features.name === 'Medium' && viewmodel.body) drawActors(game, preview, false);
+    if (current()) actorPreviews.set(epoch, preview);
+  }
+  await waitForUploads(gl, view.gpuInfo?.software ? 10000 : 5000, current);
+  // Most late arrivals are ready by the end of the first draw. Never
+  // wait here for the network or for models the range doesn't use.
+  await prepareStreamedProps(game, current);
+  if (!current()) return;
+  view.resetFrameTiming();
+}
+
+// Catch up with models that missed the first actor compile. A second call
+// before a bot match covers downloads that outlasted the loader.
+// Only compile detached clones: no actors, texture uploads or scene edits.
+export async function prepareStreamedProps(game, current = () => true, launchDeadline) {
+  const keys = game.pendingPropKeys;
+  if (!keys?.length || !current()) return;
+  const group = new THREE.Group(), remaining = [], count = keys.length;
+  for (const key of keys) {
+    const source = game.gunModels.src[key];
+    if (source) group.add(source.clone());
+    else if (!game._rigsReady) remaining.push(key);
+  }
+  if (group.children.length) {
+    const view = game.renderer, r = view.renderer;
+    const programs = new Set();
+    watchPreparation(game, 'rosterSetup', () => {
+      const target = r.getRenderTarget(), face = r.getActiveCubeFace(), mip = r.getActiveMipmapLevel();
+      try {
+        r.setRenderTarget(view.composer.inputBuffer);
+        for (const m of r.compile(group, view.camera, view.scene)) {
+          const program = r.properties.get(m).currentProgram;
+          if (program) programs.add(program);
+        }
+      } finally {
+        r.setRenderTarget(target, face, mip);
+      }
+    });
+    // Let prior GPU work finish before Three's lazy linker and uniform
+    // queries. Cancellation keeps the keys so a retry can finish the job.
+    const deadline = launchDeadline ?? performance.now() + 5000;
+    const parallel = r.extensions?.has('KHR_parallel_shader_compile');
+    if (!parallel && !await waitForUploads(r.getContext(), deadline - performance.now(), current)) {
+      // A slow loader fence can retry on Play. A driver with no usable
+      // sync object must still allow Play, without forcing a blocking read.
+      if (launchDeadline == null || !current()) return;
+      programs.clear();
+    }
+    let start = performance.now();
+    for (const p of programs) {
+      // A draw-free fence alone cannot confirm an asynchronous link.
+      while (current() && p.program && parallel && !p.isReady()) {
+        if (performance.now() >= deadline) return;
+        await new Promise(resolve => setTimeout(resolve, 16));
+        start = performance.now();
+      }
+      if (!current() || performance.now() >= deadline) return;
+      if (!p.program) continue;
+      watchPreparation(game, 'shaderUniforms', () => p.getUniforms());
+      if (performance.now() - start > 6) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        start = performance.now();
+      }
+    }
+  }
+  // A fallback can join the queue while this pass waits for the driver.
+  if (current()) keys.splice(0, count, ...remaining);
+}
+
+// The foreground sun uses a different light set from world shadows. Compile
+// its rigid and skinned depth programs without drawing or binding a pose.
+// Keep each selected arm geometry's actual corrective morph attributes.
+export function viewShadowCasters(rigs) {
+  const group = new THREE.Group(), map = new THREE.Texture();
+  const rigid = new THREE.BufferGeometry()
+    .setAttribute('position', new THREE.Float32BufferAttribute([], 3))
+    .setAttribute('normal', new THREE.Float32BufferAttribute([], 3));
+  // PCF reverses single-sided surfaces and preserves double-sided ones.
+  for (const side of [THREE.BackSide, THREE.DoubleSide]) {
+    group.add(new THREE.Mesh(rigid, new THREE.MeshDepthMaterial({ side, map })));
+  }
+  for (const rig of rigs.values()) {
+    const arms = rig.fp?.mesh;
+    if (!arms) continue;
+    group.add(new THREE.SkinnedMesh(arms.geometry, new THREE.MeshDepthMaterial({ side: THREE.DoubleSide, map })));
+  }
+  return group;
+}
+
+// Three r186's depth pass keeps the world's active lights but drops fog.
+// Compile all five caster variants once. Empty attributes select the actual
+// program keys without uploading any geometry or textures.
+function actorShadows(view) {
+  const scene = new THREE.Scene();
+  view.scene.traverseVisible(o => {
+    if (o.isLight && o.layers.test(view.camera.layers)) scene.add(o.clone(false));
+  });
+  const proxy = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([], 3));
+  const prop = proxy.clone().setAttribute('normal', new THREE.Float32BufferAttribute([], 3));
+  const back = THREE.BackSide, both = THREE.DoubleSide, map = new THREE.Texture();
+  const batch = new THREE.BatchedMesh(1, 1, 3, new THREE.MeshDepthMaterial({ side: both, map }));
+  batch.geometry = prop;
+  scene.add(
+    batch, // moving-shadow pass also includes transparent world batches
+    new THREE.SkinnedMesh(proxy, new THREE.MeshDepthMaterial({ side: back })),
+    new THREE.Mesh(proxy, new THREE.MeshDepthMaterial({ side: both })),
+    new THREE.Mesh(prop, new THREE.MeshDepthMaterial({ side: both, map })),
+    new THREE.Mesh(prop, new THREE.MeshDepthMaterial({ side: back, map })),
+  );
+  return scene;
+}
+
+async function inBatches(values, prepare, current) {
+  if (!current()) return;
+  let start = performance.now();
+  for (const value of values) {
+    prepare(value);
+    if (performance.now() - start > 6) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (!current()) return;
+      start = performance.now();
+    }
+  }
+}
+
+function collectMaps(mat, textures) {
+  for (const t of [mat.map, mat.normalMap, mat.roughnessMap, mat.metalnessMap, mat.aoMap,
+    mat.emissiveMap, mat.specularColorMap, mat.specularIntensityMap]) {
+    if (t?.image && !t.isRenderTargetTexture) textures.add(t);
+  }
+}
+
+function collectTextures(root, textures) {
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    if (Array.isArray(o.material)) {
+      for (const m of o.material) collectMaps(m, textures);
+    } else collectMaps(o.material, textures);
+  });
+}
+
+// An edit can supersede a pending compile but keep some of its programs.
+// Forget disposed programs without retaining old materials or rigs.
+const waiting = new WeakSet();
+
+// Only the picture-in-picture path samples a separate world image. Reserve
+// its shared color and depth buffers before play, even after a menu edit.
+function prepareScopeTarget(r, vm) {
+  for (const rig of vm.rigs.values()) {
+    if (!rig.aim?.lens) continue;
+    if (vm.sizeScopeTarget() <= 0) return;
+    r.initRenderTarget(vm.scopeRT);
+    return rig.aim.lens;
+  }
+}
+
+// Compile selected view materials while the menu is idle. An edit can
+// replace both roots, and an optic can own a mesh on the view camera.
+export async function prepareLoadout(game) {
+  const { renderer: view, viewmodel: vm, inventory } = game, r = view.renderer, info = r.info;
+  const current = () => game.paused && game.menu?.isOpen && !game.menu.el.inert &&
+    !game.recovery?.blocked && !game._benchRunning && !game._loadoutRequest && game.inventory === inventory &&
+    !document.hidden && r.info === info && !r.getContext().isContextLost();
+  if (!current()) return;
+  // Let the selection paint and coalesce rapid edits before allocating programs.
+  await new Promise(resolve => setTimeout(resolve, 32));
+  if (!current()) return;
+  const target = r.getRenderTarget(), face = r.getActiveCubeFace(), mip = r.getActiveMipmapLevel();
+  const shadows = vm.vmSun.castShadow, before = new Set(info.programs), fresh = new Set();
+  const compile = root => {
+    for (const m of r.compile(root, view.viewCamera, view.viewScene)) {
+      const p = r.properties.get(m).currentProgram;
+      if (waiting.has(p)) fresh.add(p);
+    }
+  };
+  watchPreparation(game, 'loadoutCompile', () => {
+    try {
+      prepareScopeTarget(r, vm);
+      r.setRenderTarget(view.composer.inputBuffer);
+      for (const cast of (vm.vmShadowOn ?? shadows) ? [shadows, !shadows] : [false]) {
+        vm.vmSun.castShadow = cast;
+        compile(view.viewScene);
+        for (const rig of vm.rigs.values()) if (!rig.root.parent) compile(rig.root);
+      }
+    } finally {
+      vm.vmSun.castShadow = shadows;
+      r.setRenderTarget(target, face, mip);
+    }
+  });
+  for (const p of info.programs) if (!before.has(p)) {
+    waiting.add(p);
+    fresh.add(p);
+  }
+  // Choosing a previously compact bot model restores its original images.
+  // Submit them while the menu is still open. A new edit can pick up any
+  // remaining work. Neither Resume nor a slot change waits on this.
+  // Include active bots. Two quick edits can remove a restored player
+  // rig before its uploads start while another actor still uses its maps.
+  const sources = new Set();
+  for (const w of inventory ?? []) sources.add(game.gunModels?.src?.[w.stats.model]);
+  for (const b of game.bots ?? []) {
+    sources.add(b.model?._propSource);
+    sources.add(b.corpse?._propSource);
+  }
+  for (const src of sources) {
+    const textures = pendingOriginalMaps(src);
+    while (textures?.size) {
+      if (!current()) return;
+      // A software driver can block the next upload for seconds behind
+      // the previous draw. Poll outside the input path while still paused.
+      if (view.gpuInfo?.software && (!await waitForUploads(r.getContext(), 5000, current) || !current())) return;
+      watchPreparation(game, 'loadoutCompile', () => uploadBatch(view, textures, true));
+      // Yield at model boundaries too so their budgets don't add together.
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+  }
+  if (!fresh.size || !current()) return;
+  // Three r186 reads shader logs lazily. Without parallel compilation its
+  // isReady() always returns true, so drain submitted work first.
+  const budget = 1200, deadline = performance.now() + budget;
+  if (!r.extensions.has('KHR_parallel_shader_compile') &&
+      !await waitForUploads(r.getContext(), budget, current)) return;
+  let start = performance.now();
+  for (const p of fresh) {
+    while (current() && p.program && !p.isReady()) {
+      if (performance.now() >= deadline) return;
+      await new Promise(resolve => setTimeout(resolve, 16));
+      start = performance.now();
+    }
+    if (!current()) return;
+    if (!p.program) continue;
+    watchPreparation(game, 'shaderUniforms', () => p.getUniforms());
+    waiting.delete(p);
+    if (performance.now() - start > 6) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      start = performance.now();
+    }
+  }
+}
+
+// Remove each completed entry so even a superseding edit can continue.
+function uploadBatch(view, textures, canYield) {
+  const r = view.renderer, memory = canYield && view.gpuInfo?.software ? r.info.memory : null;
+  const start = performance.now();
+  let bytes = 0;
+  for (const texture of textures) {
+    const before = memory?.textures;
+    r.initTexture(texture);
+    textures.delete(texture);
+    // Approximate RGBA8 base levels only for newly allocated software textures.
+    if (memory && memory.textures > before) bytes += texture.image.width * texture.image.height * 4 || 0;
+    // A single driver call cannot be interrupted. Yield even after the
+    // last costly upload so a queued Escape can beat match activation.
+    if (canYield && (performance.now() - start >= 6 || bytes >= 8 * 1024 * 1024)) return true;
+  }
+}
+
+// One offscreen body and one copy of each active prop exercise driver pipelines
+// that linking alone can leave cold. Only the first software round needs it.
+const actorPreviews = new WeakMap();
+function needsActorPreview(view) {
+  const preset = view.features?.name;
+  return view.gpuInfo?.software && (preset === 'Low' || preset === 'Medium');
+}
+
+function previewTarget(view) {
+  const { type, format, colorSpace } = view.composer.inputBuffer.texture;
+  return new THREE.WebGLRenderTarget(24, 24, { type, format, colorSpace });
+}
+
+// Use the same shader variants, vertex formats and blend states as live
+// rendering. No gameplay update, sound, particles or input are simulated.
+export function drawFirstEffects({ renderer: view, effects: fx, viewmodel: vm }) {
+  const { flash } = vm;
+  const r = view.renderer, sm = r.shadowMap, epoch = r.info;
+  const target = r.getRenderTarget(), face = r.getActiveCubeFace(), mip = r.getActiveMipmapLevel();
+  const auto = sm.autoUpdate, needs = sm.needsUpdate;
+  const rt = previewTarget(view), camera = new THREE.PerspectiveCamera(60, 1, 0.05, 4);
+  camera.position.z = 1;
+  const preview = source => {
+    const scene = new THREE.Scene();
+    scene.matrixWorldAutoUpdate = false;
+    scene.fog = source.fog;
+    scene.environment = source.environment;
+    source.traverseVisible(o => { if (o.isLight) scene.children.push(o); });
+    return scene;
+  };
+  const world = preview(view.scene), foreground = preview(view.viewScene);
+  const instances = [fx.shells.mesh, fx.tracerMesh, fx.decals.concrete.mesh, fx.decals.blood.mesh]
+    .filter(mesh => mesh.count === 0);
+  // Borrow the empty pools' identity slots without touching their matrices,
+  // ring cursors or upload ranges. Particle data stays in two scratch buffers.
+  const billboard = particleGeometry(1, false), stretched = particleGeometry(1, true);
+  try {
+    for (const mesh of instances) {
+      mesh.count = 1;
+      world.children.push(mesh);
+    }
+    for (const geo of [billboard, stretched]) {
+      geo.instanceCount = 1;
+      geo.attributes.iMisc.setX(0, 0.5);
+      geo.attributes.iCol.setXYZW(0, 1, 1, 1, 1);
+    }
+    for (const pool of [fx.flashes, fx.dust, fx.sparks]) {
+      const card = new THREE.Mesh(pool === fx.sparks ? stretched : billboard, pool.mat);
+      card.frustumCulled = false;
+      world.add(card);
+    }
+    for (const layer of [flash.front, flash.side]) {
+      const card = new THREE.Mesh(layer.geometry, layer.material);
+      if (layer === flash.side) card.matrixWorld.makeRotationY(-Math.PI / 2);
+      foreground.add(card);
+    }
+    sm.autoUpdate = sm.needsUpdate = false;
+    const lens = prepareScopeTarget(r, vm);
+    if (lens) {
+      // Exercise sampling on the existing tiny preview. Never present these
+      // pixels or skip the first real world draw from the player's camera.
+      r.setRenderTarget(vm.scopeRT);
+      r.clear();
+      vm._scopeFresh = false;
+      const pane = new THREE.Mesh(lens.geometry, lens.material);
+      const scale = 0.45 / lens.geometry.parameters.radius;
+      pane.matrixWorld.makeScale(scale, scale, 1);
+      foreground.add(pane);
+    }
+    r.setRenderTarget(rt);
+    r.clear();
+    r.render(world, camera);
+    if (r.info !== epoch) return;
+    r.clear();
+    // The idle pose sets fade to zero. Exercise the sampled image branch
+    // here without leaving it visible on the next real frame.
+    const fade = lens?.material.uniforms.fade, previousFade = fade?.value;
+    if (fade) fade.value = 1;
+    try { r.render(foreground, camera); }
+    finally { if (fade) fade.value = previousFade; }
+  } finally {
+    for (const mesh of instances) mesh.count = 0;
+    sm.autoUpdate = auto;
+    sm.needsUpdate = needs;
+    try {
+      if (r.info === epoch) r.setRenderTarget(target, face, mip);
+    } finally {
+      billboard.dispose();
+      stretched.dispose();
+      rt.dispose();
+    }
+  }
+}
+
+function actorPreview(view) {
+  const camera = new THREE.PerspectiveCamera(65, 1, 0.05, 10);
+  camera.position.set(0, 0.85, 2.5);
+  return { scene: new THREE.Scene(), camera, rt: previewTarget(view) };
+}
+
+function drawActors(game, preview, roster = true) {
+  const { scene, camera, rt } = preview;
+  const view = game.renderer, r = view.renderer, sm = r.shadowMap;
+  scene.fog = view.scene.fog;
+  scene.environment = view.scene.environment;
+  scene.environmentIntensity = view.scene.environmentIntensity;
+  scene.environmentRotation.copy(view.scene.environmentRotation);
+  // Borrow references for this draw only. Keep the real scene graph and
+  // the gameplay cameras and their detail thresholds separate.
+  scene.matrixWorldAutoUpdate = false;
+  view.scene.traverseVisible(o => { if (o.isLight) scene.children.push(o); });
+  // A Low boot can switch to Medium before the first roster. Borrow a
+  // fresh pivot once, without moving a posed actor back from a previous game.
+  const body = view.features.name === 'Medium' && game.viewmodel?.body;
+  const local = body && body !== preview.body && !body.ch.root.visible && body.clipY.value === 1e9;
+  if (local) {
+    body.ch.root.updateMatrixWorld(true);
+    scene.children.push(body.ch.pivot);
+  }
+  if (roster) {
+    const seen = new Set();
+    for (const { model } of game.bots) {
+      if (seen.has(model._propSource)) continue;
+      model.root.updateMatrixWorld(true);
+      const node = seen.size ? model.weaponObj : model.root;
+      if (node) scene.children.push(node);
+      seen.add(model._propSource);
+    }
+  }
+  const target = r.getRenderTarget(), face = r.getActiveCubeFace(), mip = r.getActiveMipmapLevel();
+  const auto = sm.autoUpdate, needs = sm.needsUpdate;
+  try {
+    sm.autoUpdate = sm.needsUpdate = false;
+    r.setRenderTarget(rt);
+    r.clear();
+    // In the bind pose this includes the first downward view on both
+    // rigs, without submitting the upper arms or head on the main rig.
+    if (local) body.clipY.value = body.ch.root.position.y + 1.24;
+    r.render(scene, camera);
+    if (local) preview.body = body;
+  } finally {
+    if (local) body.clipY.value = 1e9;
+    scene.children.length = 0;
+    sm.autoUpdate = auto;
+    sm.needsUpdate = needs;
+    try { r.setRenderTarget(target, face, mip); } finally { rt.dispose(); }
+  }
+}
+
+// A hidden tab or a busy compositor can withhold animation callbacks.
+// Whichever wakes us first must retire the other callback and abort hook.
+function yieldLaunch(signal, frame = false) {
+  signal?.throwIfAborted();
+  return new Promise(resolve => {
+    let id;
+    const resume = () => {
+      clearTimeout(timer);
+      if (id != null) cancelAnimationFrame(id);
+      signal?.removeEventListener('abort', resume);
+      resolve();
+    };
+    const timer = setTimeout(resume, frame ? 32 : 0);
+    if (frame && typeof requestAnimationFrame === 'function') id = requestAnimationFrame(resume);
+    signal?.addEventListener('abort', resume, { once: true });
+  });
+}
+
+// Keep the complete actor as the smallest cancellation unit. Each completed
+// step is owned by Match and can be released safely by Match.abandon().
+export function assembleRoster(game, steps, signal, deadline) {
+  const r = game.renderer?.renderer, epoch = r?.info;
+  const batch = () => {
+    const until = performance.now() + 4;
+    while (!steps.next().done) {
+      if (performance.now() >= until) return true;
+    }
+  };
+  if (!batch()) return;
+  return (async () => {
+    do {
+      await yieldLaunch(signal, true);
+      signal.throwIfAborted();
+      if (document.hidden || game.recovery?.blocked || r?.info !== epoch || r?.getContext?.().isContextLost()) {
+        throw new DOMException('Launch interrupted', 'AbortError');
+      }
+      if (performance.now() >= deadline) throw new DOMException('Match setup timed out', 'TimeoutError');
+    } while (watchPreparation(game, 'rosterSetup', batch));
+  })();
+}
+
+// The menu camera can face away from the spawn. Sampling everything from
+// there and then revealing it from the new eye causes two poses in one tick.
+// Never advance movement, navigation, AI, input or the match timer here.
+function* spawnPoses(game) {
+  game.fpcam.update(0, game.player, game.currentWeapon);
+  game.renderer.camera.updateMatrixWorld();
+  game.pvs?.update();
+  yield;
+  for (const [index, bot] of game.bots.entries()) {
+    bot.model.prepareSpawnPose(bot, index);
+    yield;
+  }
+  game.botOcclusion.update();
+}
+
+// Compiling material variants doesn't bind the new actors' vertex buffers,
+// bone textures or shadow geometry. Submit the first world pass to the
+// existing HDR target while the menu is still up. No HUD or post effects.
+const primedWorlds = new WeakSet();
+export async function prepareSpawnView(game, signal, deadline) {
+  const view = game.renderer, r = view.renderer, epoch = r.info;
+  const current = () => !signal.aborted && !document.hidden && !game.recovery?.blocked &&
+    r.info === epoch && !r.getContext?.().isContextLost();
+  const check = () => {
+    if (!current()) throw new DOMException('Launch interrupted', 'AbortError');
+    if (performance.now() >= deadline) throw new DOMException('Match setup timed out', 'TimeoutError');
+  };
+  check();
+  await watchPreparation(game, 'rosterSetup', () => assembleRoster(game, spawnPoses(game), signal, deadline));
+  check();
+  if (primedWorlds.has(epoch) || !view.composer?.inputBuffer || window.__qaSkipRender ||
+      deadline - performance.now() < 750) return;
+  await yieldLaunch(signal, true);
+  check();
+  if (deadline - performance.now() < 750) return;
+  primedWorlds.add(epoch);
+  watchPreparation(game, 'rosterSetup', () => {
+    const target = r.getRenderTarget(), face = r.getActiveCubeFace(), mip = r.getActiveMipmapLevel();
+    const needs = r.shadowMap.needsUpdate;
+    try {
+      r.shadowMap.needsUpdate = true;
+      r.setRenderTarget(view.composer.inputBuffer);
+      r.clear();
+      r.render(view.scene, view.camera);
+    } finally {
+      if (r.info === epoch) {
+        r.shadowMap.needsUpdate = needs;
+        r.setRenderTarget(target, face, mip);
+      }
+    }
+  });
+  check();
+  // Poll with zero wait; protect cancellation and leave room for activation.
+  const budget = Math.min(1200, deadline - performance.now() - 250);
+  if (budget > 0) await waitForUploads(r.getContext(), budget, current);
+  check();
+}
+
+// Load only this round's props, before a bot first comes into view. A solo
+// session and unused loadouts should consume no additional GPU memory.
+export function prepareRoster(game, signal, deadline = Infinity) {
+  if (!game.bots?.length || !game.renderer?.renderer?.initTexture) return;
+  const textures = new Set();
+  for (const bot of game.bots) {
+    if (bot.model?.weaponObj) collectTextures(bot.model.weaponObj, textures);
+  }
+  const r = game.renderer.renderer;
+  const canYield = game.paused && !game.started;
+  const batch = () => uploadBatch(game.renderer, textures, canYield);
+  const epoch = r.info;
+  const preview = canYield && !game._benchRunning && needsActorPreview(game.renderer) && actorPreviews.get(epoch);
+  try { if (!batch() && !preview) return; } catch (e) {
+    if (!canYield) throw e;
+    return Promise.reject(e);
+  }
+  return (async () => {
+    const check = () => {
+      signal?.throwIfAborted();
+      if (document.hidden || r.info !== epoch || r.getContext().isContextLost()) throw new DOMException('Launch interrupted', 'AbortError');
+      if (performance.now() >= deadline) throw new DOMException('Match uploads timed out', 'TimeoutError');
+    };
+    do {
+      await yieldLaunch(signal);
+      check();
+    } while (watchPreparation(game, 'rosterSetup', batch));
+    // Skip optional work close to the Play deadline. Reserve time for
+    // cancellation and activation even when the fence never signals.
+    if (preview && deadline - performance.now() > 500) {
+      // Do not retry the extra submission after a cancelled or failed draw.
+      // Three replaces info when restoring the WebGL context.
+      actorPreviews.delete(epoch);
+      watchPreparation(game, 'rosterSetup', () => drawActors(game, preview));
+      check();
+      const gl = r.getContext();
+      const complete = await waitForUploads(gl, Math.min(5000, deadline - performance.now() - 250),
+        () => !signal?.aborted && !document.hidden && r.info === epoch && !gl.isContextLost());
+      check();
+      // If the small software draw already exhausted its wait budget, do
+      // not add a second scene submission to the busy queue at launch.
+      if (!complete) primedWorlds.add(epoch);
+    }
+  })();
+}

@@ -1,0 +1,1293 @@
+import { tr } from '../ui/i18n.js';
+import * as THREE from 'three';
+import { bootCompile } from '../render/BootCompile.js';
+import { requestForegroundDetail } from '../render/ForegroundDetail.js';
+import { Renderer } from '../render/Renderer.js';
+import { assembleRoster, prepareFrame, prepareLoadout, prepareRoster, prepareSpawnView, prepareStreamedProps, viewShadowCasters, waitForUploads } from '../render/PrepareFrame.js';
+import { Effects } from '../render/Effects.js';
+import { flashProfile } from '../render/FlashBurst.js';
+import { Perf } from '../render/Perf.js';
+import { watchPreparation } from '../render/FrameStalls.js';
+import { lodReady, lodCacheLoad, lodCacheSave, installShadowProxyLayer, consolidateStaticShadows } from '../render/Lod.js';
+import { BotOcclusion } from '../render/Occlusion.js';
+import { LightPool } from '../render/LightPool.js';
+import { StaticShadowCache } from '../render/ShadowCache.js';
+import { Pvs } from '../render/Pvs.js';
+import { AdaptiveQuality } from '../render/Adaptive.js';
+import { Physics, G } from '../core/Physics.js';
+import { Input } from '../core/Input.js';
+import { Audio } from '../core/Audio.js';
+import { Assets } from '../core/Assets.js';
+import { Materials } from '../world/Materials.js';
+import { Level, LEVEL_HDRI } from '../world/Level.js';
+import { Ambience } from '../world/Ambience.js';
+import { Player } from './Player.js';
+import { FPCamera } from './FPCamera.js';
+import { withPausedSleeves } from './weapons/FPSleeves.js';
+import { Weapon } from './weapons/Weapon.js';
+import { lensBlend, OVERLAY_START, scopeView } from '../render/Zoom.js';
+import { SLOTS, WEAPONS } from './weapons/WeaponDefs.js';
+import { GunModels } from './weapons/GunModels.js';
+import { ViewModel } from './weapons/ViewModel.js';
+import { Ballistics, applySpread } from './Ballistics.js';
+import { Bot } from './bots/Bot.js';
+import { notifyAllyLoss } from './bots/Witness.js';
+import { CharacterTemplate } from './bots/Character.js';
+import { Navigation } from './bots/Navigation.js';
+import { Match } from './Match.js';
+import { HUD } from '../ui/HUD.js';
+import { DEG, clamp, rand } from '../core/MathUtil.js';
+import { AimRecoil } from './weapons/Recoil.js';
+
+const SAMPLE_SETS = ['m4a1', 'ak74', 'scarl', 'mp5a5', 'vss', 'awm', 'm24', 'p226', 'm1911', 'shotgun'];
+const SLOT_ACTIONS = ['slot1', 'slot2'];
+const SLOT_AND_RELOAD = [...SLOT_ACTIONS, 'reload'];
+const STATIC_MENU_PAGES = new Set(['settings', 'controls', 'gunsmith', 'credits']);
+
+export class Game {
+  static RESPAWN_MIN = 1.6;
+  static RESPAWN_AUTO = 4.5;
+  static FUSE = 3.2;
+
+  constructor(canvas, settings) {
+    this.canvas = canvas;
+    this.settings = settings;
+    this.time = 0;
+    this.actors = [];
+    this.bots = [];
+    this.grenades = 2;
+    this.grenadeObjs = [];
+    this._pendingShells = [];
+    this._rosterWaiters = 0;
+    // Only the transform is per instance. Reuse the GPU buffers and material across rounds.
+    this._grenadeGeometry = new THREE.SphereGeometry(0.05, 12, 8);
+    this._grenadeMaterial = new THREE.MeshStandardMaterial({ color: 0x3a4430, roughness: 0.6, metalness: 0.3 });
+    this.uavTime = 0;
+    this.paused = true;
+    this.started = false;
+    this.breath = 1;
+    this.aimRecoil = new AimRecoil(); // real aim recoil (pull-down, partial settle); visual kick is fpcam/viewmodel
+    this.frame = 0;
+    this.matchStats = Game.freshStats();
+    this.mode = { teams: true, name: 'TEAM DEATHMATCH', score: [0, 0], timeLeft: 600, scoreLimit: 50, friendlyFire: false };
+  }
+
+  async init(onProgress) {
+    const s = this.settings;
+    this.renderer = new Renderer(this.canvas, s);
+    this.perf = new Perf(this); window.__perf = this.perf;
+    // Perf: cached static sun shadow (render/ShadowCache.js); must wrap shadowMap.render before the proxy layer.
+    this.shadowCache = new StaticShadowCache(this.renderer.renderer, this.renderer.scene);
+    installShadowProxyLayer(this.renderer.renderer);
+    this.perf.mark('renderer');
+    this.input = new Input(this.canvas);
+    const assetTiming = this.perf.timing?.assets;
+    this.audio = new Audio(s.volume, assetTiming);
+    this.physics = await Physics.create();
+    this.perf.mark('physics');
+    this.assets = new Assets(this.renderer.renderer, s, assetTiming);
+    // Reserve the last portion of the bar for CPU work and shader preparation.
+    // The asset count grows while the manifest loads, so keep its progress monotonic.
+    let shown = 0;
+    this.assets.onProgress = (fraction, label) => {
+      shown = Math.max(shown, 0.9 * fraction);
+      onProgress?.(shown, label);
+    };
+
+    this.materials = new Materials(this.assets);
+    this.level = new Level(this, this.materials);
+    this.gunModels = new GunModels(this.assets);
+    const prepareDetail = s.quality === 0 ? requestForegroundDetail() : null;
+    const visuals = Promise.all([
+      this.assets.hdri(LEVEL_HDRI),
+      this.materials.load(),
+      this.level.loadProps(this.assets),
+      // FP rigs: only the player's loadout before the menu; the rest stream in after init (see below).
+      this.gunModels.load([this.settings.loadout.primary, this.settings.loadout.secondary].map((id) => WEAPONS[id]?.model).filter(Boolean)),
+      this.assets.model('soldier', 'models/characters/soldier.glb'),
+      this.assets.model('soldierTac', 'models/characters/soldier_tac.glb'),
+      lodReady,
+      lodCacheLoad(assetTiming),
+    ]);
+    // Samples populate the live audio bank as they arrive. A missing or slow
+    // optional sound should never stall the menu once the scene is ready.
+    this.loadSounds().catch((e) => console.warn('Sound preload failed', e));
+    const [hdr] = await visuals;
+    this.assets.onProgress = null;
+    this.perf.mark('assets loaded');
+    onProgress?.(0.92, 'Building level');
+    await new Promise((r) => setTimeout(r, 0));
+    this.level.build();
+    this.level.placeProps();
+    this.level.setupEnvironment(hdr);
+    consolidateStaticShadows(this.level.group); // perf: ~70 static shadow draws -> a handful
+    this.level.prepareDrawRanges();
+    this.shadowCache.light = this.level.sun; this.shadowCache.invalidate();
+    // Perf: precomputed visibility (render/Pvs.js, baked by tools/perf/bake_pvs.mjs).
+    this.pvs = new Pvs(this);
+    await this.pvs.load();
+    this.renderer.viewScene.environment = this.renderer.scene.environment;
+    this.renderer.viewScene.environmentIntensity = 0.9;
+    this.perf.tag(this.renderer.scene, 'level'); this.perf.mark('level built');
+    // Living war-zone ambience (fires/wrecks add colliders + nav proxies, so build before the navmesh).
+    this.ambience = new Ambience(this);
+    await this.ambience.init();
+    this.perf.tag(this.renderer.scene, 'ambience'); this.perf.mark('ambience');
+
+    onProgress?.(0.95, 'Preparing routes');
+    await new Promise((r) => setTimeout(r, 0));
+    this.nav = await Navigation.create(this.level);
+    this.perf.mark('navmesh');
+
+    this.effects = new Effects(this);
+    this.ballistics = new Ballistics(this);
+    this.player = new Player(this);
+    this.player.stats = { kills: 0, deaths: 0, assists: 0, score: 0 };
+    this.fpcam = new FPCamera(this.renderer.camera, this.renderer.viewCamera, s);
+    prepareDetail?.(this.gunModels.src.optics);
+    this.viewmodel = new ViewModel(this, this.gunModels);
+    this.charTemplate = new CharacterTemplate(this.assets.models.soldier, this.gunModels, this.assets.models.soldierTac);
+    this.charTemplate.camera = this.renderer.camera; // perf: render-time body LOD (Lod.DistanceLod)
+    this.botOcclusion = new BotOcclusion(this);
+    this.hud = new HUD(this);
+    this.hud.show(false);
+    this.match = new Match(this);
+    this._wirePlayerEvents();
+    this.buildLoadout();
+    this.perf.tag(this.renderer.scene, 'effects+viewmodel');
+    // Perf: N physical point lights (by quality) stand in for every logical PointLight (render/LightPool.js).
+    // Built with the maximum (8); the active count follows the graphics features (presets / adaptive / benchmark).
+    this.lightPool = new LightPool(this.renderer.scene, this.renderer.camera, 8);
+    this.lightPool.adopt();
+    this.renderer.onFeatures = (f) => this.applyGraphicsFeatures(f);
+    this.adaptive = new AdaptiveQuality(this);
+    this.applyGraphicsFeatures(this.renderer.features);
+
+    // Patch every material for indoor IBL attenuation (after all scene content exists).
+    this.level.applyInteriorOcclusion();
+    // The player clips a clone of the team materials. Install the indoor
+    // shading first so spawning a teammate cannot invalidate that program.
+    for (const m of Object.values(this.charTemplate.materials.friendly)) this.materials.applyIndoor(m);
+    onProgress?.(0.97, 'Preparing characters');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    this.viewmodel.prepareBody();
+    // Overlap roster downloads with the shader jobs. Solo practice and
+    // the main menu never wait for unused models or a full roster.
+    this._prepareRigs();
+    // Let the software lighting convolution drain without blocking on a
+    // subsequent extension query in the world shader compiler.
+    if (this.renderer.gpuInfo?.software) await waitForUploads(this.renderer.renderer.getContext());
+    onProgress?.(0.99, 'Compiling shaders');
+    await new Promise((r) => setTimeout(r, 0));
+    if (!await this._compileScenes()) return false;
+    this.perf.mark('shaders compiled');
+    onProgress?.(0.995, 'Preparing first frame');
+    await prepareFrame(this, Bot.modelKeys);
+    this.perf.mark('first frame ready');
+    onProgress?.(1, 'Ready');
+  }
+
+  saveMenuCache() {
+    const allowed = () => !this.started && !this._benchRunning && !this._rosterWaiters &&
+      !this.menu?.el?.inert && (this.match?.state === 'idle' || this.match?.state === 'ended');
+    lodCacheSave(allowed, this.perf?.timing?.assets);
+  }
+
+  async _compileScenes() {
+    const R = this.renderer, rr = R.renderer;
+    if (this.recovery?.blocked || rr.getContext().isContextLost?.()) return false;
+    const target = rr.getRenderTarget(), face = rr.getActiveCubeFace(), mip = rr.getActiveMipmapLevel();
+    const { flash, vmSun, rigs } = this.viewmodel, shadows = vmSun.castShadow;
+    const epoch = rr.info, current = () => !this.recovery?.blocked && rr.info === epoch;
+    const warmView = () => {
+      rr.compile(R.viewScene, R.viewCamera);
+      if (vmSun.castShadow && rr.shadowMap.enabled) {
+        rr.compile(viewShadowCasters(rigs), R.viewCamera, R.viewScene);
+      }
+      // The secondary is already built but detached. Use the same lighting
+      // and environment it will inherit on the first slot change.
+      for (const rig of rigs.values()) {
+        if (!rig.root.parent) rr.compile(rig.root, R.viewCamera, R.viewScene);
+      }
+    };
+    // Three includes output color space in its program keys. Both scene passes draw into
+    // linear HDR targets, so compiling on the sRGB canvas would leave the first draw cold.
+    try {
+      rr.setRenderTarget(R.composer.inputBuffer);
+      // An automatic feature override can disable shadows after rig creation.
+      vmSun.castShadow = this.viewmodel.vmShadowOn ?? shadows;
+      flash.initTextures(rr);
+      if (!await bootCompile(rr, () => {
+        rr.compile(R.scene, R.camera);
+        warmView();
+        R.compileGodRays();
+      }, current)) return false;
+      // In deep shade the view pass skips its shadow map. That changes the
+      // program keys. Wait for the sunlit programs before reusing materials.
+      if (vmSun.castShadow) {
+        vmSun.castShadow = false;
+        return await bootCompile(rr, warmView, current);
+      }
+      return true;
+    } finally {
+      vmSun.castShadow = shadows;
+      if (current()) rr.setRenderTarget(target, face, mip);
+    }
+  }
+
+  _prepareRigs() {
+    if (!this._rigsLoading) {
+      // Only optional preparation can yield to Range. A real roster request
+      // also takes precedence when launched directly from a running session.
+      const pending = this._deferredRigs;
+      this._deferredRigs = null;
+      const defer = () => this.started && this.mode.range && !this._rosterWaiters;
+      this._rigsLoading = Promise.resolve()
+        .then(() => pending ? undefined : this.gunModels.loadRest(Bot.modelKeys))
+        .then(() => this.charTemplate.prepareBotModels(Bot.modelKeys, defer, pending))
+        .then(remaining => {
+          if (remaining) {
+            this._deferredRigs = remaining;
+            this._rigsLoading = null;
+            return;
+          }
+          // If the first pass started before geometry was ready, queue any
+          // fallback outside the normal roster for the same late shader pass.
+          if (this.pendingPropKeys) for (const key of this.charTemplate.botProps?.keys() ?? []) {
+            if (!Bot.modelKeys.includes(key)) this.pendingPropKeys.push(key);
+          }
+          this._rigsReady = true;
+          if (this.menu?.isOpen) this.saveMenuCache();
+        });
+      // Init starts preparation before any Play action is awaiting it. Handle
+      // a background failure and let the next attempt retry the shared work.
+      this._rigsLoading.catch(error => {
+        this._rigsLoading = null;
+        console.warn('Model preparation failed. Play will retry.', error);
+      });
+    }
+    return this._rigsLoading;
+  }
+
+  async loadSounds() {
+    const a = this.audio;
+    const jobs = [];
+    // Other actors use procedural spatial audio. Only the local samples play.
+    for (const g of SAMPLE_SETS) {
+      jobs.push(a.load(`${g}_near`, `./assets/audio/guns/${g}_player_near.ogg`));
+    }
+    for (const f of ['ak_magin', 'ak_magout', 'ak_rack', 'bolt_back', 'bolt_fwd', 'pistol_dry', 'pistol_magin', 'pistol_magout', 'pistol_slide', 'rifle_boltdrop', 'rifle_dry', 'rifle_magin', 'rifle_magout', 'rifle_rack', 'shotgun_pump', 'shotgun_shell', 'switch']) {
+      jobs.push(a.load(f, `./assets/audio/foley/${f}.ogg`));
+    }
+    for (let i = 0; i < 5; i++) {
+      jobs.push(a.load('step_concrete', `./assets/audio/steps/footstep_concrete_00${i}.ogg`));
+      jobs.push(a.load('step_wood', `./assets/audio/steps/footstep_wood_00${i}.ogg`));
+      jobs.push(a.load('step_dirt', `./assets/audio/steps/footstep_grass_00${i}.ogg`));
+      jobs.push(a.load('step_metal', `./assets/audio/steps/footstep_carpet_00${i}.ogg`));
+      jobs.push(a.load('imp_metal', `./assets/audio/impacts/impact_metal_light_00${i}.ogg`));
+      jobs.push(a.load('imp_wood', `./assets/audio/impacts/impact_wood_light_00${i}.ogg`));
+      jobs.push(a.load('imp_concrete', `./assets/audio/impacts/impact_generic_light_00${i}.ogg`));
+      jobs.push(a.load('imp_dirt', `./assets/audio/impacts/impact_soft_medium_00${i}.ogg`));
+      jobs.push(a.load('imp_flesh', `./assets/audio/impacts/impact_punch_medium_00${i}.ogg`));
+      jobs.push(a.load('imp_glass', `./assets/audio/impacts/impact_glass_light_00${i}.ogg`));
+    }
+    // UI / feedback layer (Kenney, CC0).
+    const ui = { ui_tick: ['tick_001', 'tick_002'], ui_hover: ['select_001', 'select_002'], ui_click: ['click_001'], ui_medal: ['confirmation_001'], ui_streak: ['confirmation_003'] };
+    for (const [k, files] of Object.entries(ui)) for (const f of files) jobs.push(a.load(k, `./assets/audio/ui/${f}.ogg`));
+    for (let i = 0; i < 5; i++) {
+      jobs.push(a.load('kill_thud', `./assets/audio/impacts/impact_punch_heavy_00${i}.ogg`));
+      jobs.push(a.load('expl_crunch', `./assets/audio/explosion/explosionCrunch_00${i}.ogg`));
+    }
+    for (let i = 0; i < 3; i++) jobs.push(a.load('imp_metal_heavy', `./assets/audio/impacts/impact_metal_heavy_00${i}.ogg`));
+    for (let i = 0; i < 2; i++) jobs.push(a.load('expl_low', `./assets/audio/explosion/lowFrequency_explosion_00${i}.ogg`));
+    await Promise.all(jobs);
+  }
+
+  static freshStats() {
+    return { shots: 0, hits: 0, headshots: 0, damage: 0, bestStreak: 0, medals: {}, xp: 0 };
+  }
+
+  // ------------------------------------------------------------------ loadout
+  /**
+   * Graphics features owned outside the Renderer (render owner; Renderer.computeFeatures): point-light pool size,
+   * viewmodel probe / sun shadow, material cohesion path, fog, transparent particles. Called on every applySettings.
+   */
+  applyGraphicsFeatures(f) {
+    if (!f) return;
+    this.lightPool?.setActive(f.lights ?? 6);
+    this.viewmodel?.applyFeatures?.(f);
+    this.ambience?.prepareFlyover?.();
+    // Paused matches skip the viewmodel update. A Low-to-Medium switch can
+    // otherwise build the body and its geometry on the first resumed frame.
+    if (this.started && this.paused && !this._benchRunning && this.match?.state === 'live') {
+      this.viewmodel?.prepareBody?.();
+    }
+    Materials.unify.uUnifyMode.value = f.unify === 'off' ? 2 : f.unify === 'lite' ? 1 : 0;
+    const scene = this.renderer.scene;
+    if (scene.fog) this._fog = scene.fog;
+    const fog = f.fog === false ? null : this._fog ?? null;
+    if (scene.fog !== fog) scene.fog = fog;
+    // Transparent particles (benchmark toggle): moved off layer 0 so no camera draws them; systems keep updating.
+    const partsOn = f.particles !== false;
+    if (partsOn !== (this._particlesOn ?? true)) {
+      this._particlesOn = partsOn;
+      if (!partsOn) {
+        this._hiddenParticles = [];
+        scene.traverse((o) => {
+          const m = o.material;
+          if (!m || Array.isArray(m) || !m.transparent || !o.layers.isEnabled(0)) return;
+          if (o.isPoints || o.isSprite || m.blending === THREE.AdditiveBlending || (m.isShaderMaterial && !m.depthWrite)) { o.layers.disable(0); this._hiddenParticles.push(o); }
+        });
+      } else {
+        for (const o of this._hiddenParticles || []) o.layers.enable(0);
+        this._hiddenParticles = null;
+      }
+    }
+  }
+
+  _selectedAttachments(id) {
+    return { ...WEAPONS[id].defaults, ...this.settings.loadout.attachments?.[id] };
+  }
+
+  _matchesSlot(live, id) {
+    if (!live || live.id !== id) return false;
+    const selected = this._selectedAttachments(id);
+    return SLOTS.every(slot => (live.loadout[slot] ?? null) === (selected[slot] ?? null));
+  }
+
+  hasCurrentLoadout() {
+    const lo = this.settings.loadout;
+    return this._matchesSlot(this.inventory?.[0], lo.primary) && this._matchesSlot(this.inventory?.[1], lo.secondary);
+  }
+
+  buildLoadout() {
+    const lo = this.settings.loadout;
+    const mk = (id, slot) => {
+      // Keep the rig and its live weapon together, including ammo and listeners.
+      const live = this.currentWeapon && this.inventory[slot];
+      if (this._matchesSlot(live, id)) return live;
+      const w = new Weapon(id, this._selectedAttachments(id), this.player);
+      if (live) this.viewmodel.invalidate(live.id, w);
+      this._wireWeapon(w);
+      return w;
+    };
+    this.inventory = [mk(lo.primary, 0), mk(lo.secondary, 1)];
+    this.slot = 0;
+    // A real edit still returns to primary and cancels any pending slot swap.
+    // Editing the spare alone needn't interrupt an action on the live primary.
+    this.currentWeapon = this.inventory[0];
+    if (this.viewmodel.rig?.weapon !== this.currentWeapon || this.viewmodel.holstering) {
+      if (this.input) this.input.returnAction = this.input.drawReload = null;
+      if (this.viewmodel.reloading) this.viewmodel.endReload();
+      this.viewmodel.setWeapon(this.currentWeapon);
+      this.currentWeapon.equip();
+    }
+    // Clone the selected secondary's skeleton here so the first live switch
+    // only attaches the cached rig. Both models are requested during loading.
+    const secondary = this.inventory[1];
+    if (this.gunModels.has([secondary.stats.model])) this.viewmodel.getRig(secondary);
+  }
+
+  applyScopeMode() {
+    this.viewmodel.applyScopeMode();
+    prepareLoadout(this).catch(error => console.warn('Scope preview skipped', error));
+  }
+
+  cancelLoadoutChange() {
+    // Release Play if it was waiting on the previous choice. Its shared
+    // download continues in the background for subsequent selections.
+    this._loadoutRequest?.cancel();
+    this._loadoutRequest = null;
+  }
+
+  async applyLoadoutChange() {
+    this.cancelLoadoutChange();
+    // Returning to the live pair cancels a pending swap without rebuilding either slot.
+    if (this.hasCurrentLoadout()) return false;
+    const lo = this.settings.loadout;
+    const need = [lo.primary, lo.secondary].map((id) => WEAPONS[id]?.model).filter(Boolean);
+    if (!this.gunModels.has(need)) {
+      const request = this._loadoutRequest = {};
+      const cancelled = new Promise(resolve => { request.cancel = resolve; });
+      try {
+        request.ready = Promise.race([this.gunModels.ensure(need), cancelled]);
+        await request.ready;
+        // A failed download can resolve without a model. Keep the working pair until another selection.
+        if (request !== this._loadoutRequest || !this.gunModels.has(need)) return false;
+      } finally {
+        if (request === this._loadoutRequest) this._loadoutRequest = null;
+      }
+    }
+    // A manual retry may have restored a missing bot visual. Never simplify on a live frame.
+    if ((!this.started || this.paused) && Bot.modelKeys.includes(need[0])) this.charTemplate?.prepareBotProp?.(need[0]);
+    this.buildLoadout();
+    prepareLoadout(this).catch(error => console.warn('View shader warmup skipped', error));
+    return true;
+  }
+
+  _wireWeapon(w) {
+    const a = this.audio;
+    const cue = (name, volume, when) => {
+      const state = w.state;
+      a.play(name, { volume, when, actionActive: () =>
+        this.match.state !== 'ended' && this.player.alive && this.currentWeapon === w && w.state === state });
+    };
+    const fam = () => (w.stats.pistol ? 'pistol' : w.stats.pose === 'ak74' ? 'ak' : 'rifle');
+    w.on('reloadStart', (type) => {
+      if (type === 'shell') return;
+      const f = fam();
+      const dur = type === 'empty' ? w.stats.emptyReload : w.stats.tacReload;
+      cue(`${f}_magout`, 0.6, dur * 0.18);
+      cue(`${f}_magin`, 0.7, dur * 0.68);
+      if (type === 'empty') cue(f === 'pistol' ? 'pistol_slide' : f === 'ak' ? 'ak_rack' : 'rifle_boltdrop', 0.7, dur * 0.86);
+      a.click('cloth', null, 0.5);
+      this.alertBots(this.player, 10, 'handling');
+    });
+    w.on('shellIn', () => { a.play('shotgun_shell', { volume: 0.6 }); this.viewmodel.shellInsert(); });
+    w.on('pump', () => { cue('shotgun_pump', 0.7, 0.08); this._ejectShell(true, 0.18); });
+    w.on('bolt', () => { cue('bolt_back', 0.6, 0.1); cue('bolt_fwd', 0.6, w.stats.boltTime * 0.5); this._ejectShell(false, w.stats.boltTime * 0.35); });
+    w.on('dry', () => a.play(w.stats.pistol ? 'pistol_dry' : 'rifle_dry', { volume: 0.6 }));
+    w.on('modeChange', () => a.play('switch', { volume: 0.5 }));
+    w.on('equip', () => a.click('equip', null, 0.5));
+    w.on('melee', () => a.click('cloth', null, 0.9));
+  }
+
+  _wirePlayerEvents() {
+    const p = this.player;
+    p.events.onLand = (fall) => {
+      this.fpcam.land(fall);
+      this.viewmodel.landY.impulse(-fall * 0.05);
+      if (fall > 3) {
+        const volume = Math.min(1.2, fall * 0.12);
+        this.audio.footstep(null, this.level.surfaceAt(p.position), volume);
+        this.alertBots(p, 10 * volume, 'movement');
+      }
+    };
+    p.events.onStep = (surface, vol) => this.audio.footstep(null, surface, vol);
+    p.events.onJump = () => this.audio.click('cloth', null, 0.6);
+    p.events.onMantle = () => {
+      this.audio.click('cloth', null, 0.9);
+      this.audio.footstep(null, 'concrete', 0.5);
+      this.alertBots(p, 8, 'movement');
+    };
+    p.events.onSlide = () => {
+      this.audio.click('cloth', null, 1);
+      this.fpcam.addTrauma(0.08);
+      this.alertBots(p, 10, 'movement');
+    };
+  }
+
+  // ------------------------------------------------------------------ match
+  async _startWhenReady(modeKey, signal, deadline) {
+    // Bound the whole launch, including a choice made during bot preparation.
+    // Downloads remain shared so cancelling this attempt doesn't discard work.
+    let timer, abort;
+    const stop = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new DOMException('Match assets are still loading. Try again.', 'TimeoutError')), deadline - performance.now());
+      abort = () => reject(signal.reason);
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+    try {
+      if (modeKey !== 'range') {
+        if (!this._rigsReady) {
+          this._rosterWaiters++;
+          try {
+            // A background task may already have yielded in this microtask.
+            do { await Promise.race([this._prepareRigs(), stop]); } while (!this._rigsReady);
+          } finally { this._rosterWaiters--; }
+        }
+        if (this.pendingPropKeys?.length) {
+          const current = () => !signal?.aborted && performance.now() < deadline;
+          await Promise.race([prepareStreamedProps(this, current, deadline), stop]);
+          signal?.throwIfAborted();
+          if (!current()) throw new DOMException('Match preparation timed out', 'TimeoutError');
+        }
+      }
+      do {
+        if (this._loadoutRequest) await Promise.race([this._loadoutRequest.ready, stop]);
+        // Pointer lock loss is dispatched as a task. Give a queued Escape
+        // time to cancel before a download's microtasks can create the roster.
+        if (signal) await Promise.race([new Promise(resolve => setTimeout(resolve, 0)), stop]);
+      } while (this._loadoutRequest);
+      return this.startMatch(modeKey, signal, deadline);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+    }
+  }
+
+  startMatch(modeKey, signal, deadline = performance.now() + 30000) {
+    signal?.throwIfAborted();
+    if (this.match.state === 'preparing') throw new DOMException('Match already preparing', 'InvalidStateError');
+    const needsRoster = modeKey !== 'range' && (!this._rigsReady || this.pendingPropKeys?.length);
+    if (needsRoster || this._loadoutRequest) return this._startWhenReady(modeKey, signal, deadline);
+    return this._beginMatch(modeKey, signal, deadline);
+  }
+
+  _beginMatch(modeKey, signal, deadline = Infinity) {
+    // Effects in flight still point at the old roster. Never resume their
+    // timers in the next round, including after leaving through the menu.
+    if (this.ballistics?.bullets) this.ballistics.bullets.length = 0;
+    for (const { mesh } of this.grenadeObjs) mesh.removeFromParent();
+    this.grenadeObjs.length = 0;
+    this._pendingShells.length = 0;
+    this.effects?.reset?.();
+    // Check synchronous work too. A deadline timer cannot run during assembly.
+    const check = () => {
+      signal?.throwIfAborted();
+      if (performance.now() >= deadline) throw new DOMException('Match setup timed out', 'TimeoutError');
+    };
+    let showing = false;
+    const fail = error => {
+      if (!this.started) {
+        // Match.start can already have published the roster before throwing.
+        this.match.state = 'preparing';
+        this.match.abandon();
+        if (showing) {
+          try { this.hud.show(false); } catch { /* Preserve the launch error. */ }
+        }
+      }
+      throw error;
+    };
+    try {
+      // Only a cancellable menu launch can yield during actor construction.
+      // The benchmark and direct simulation calls use synchronous assembly.
+      const schedule = signal && modeKey !== 'range' && this.paused && !this.started && !this._benchRunning
+        ? steps => assembleRoster(this, steps, signal, deadline) : undefined;
+      const upload = () => {
+        check();
+        const ready = prepareRoster(this, signal, deadline);
+        if (!schedule || !this.bots.length || !this.fpcam?.update) return ready;
+        // The small driver preview uses the bind pose. Only position actors
+        // after it has finished, before publishing the roster to live play.
+        const spawn = () => {
+          check();
+          return prepareSpawnView(this, signal, deadline);
+        };
+        return ready ? ready.then(spawn) : spawn();
+      };
+      const uploads = watchPreparation(this, 'rosterSetup', () => {
+        const pending = this.match.start(modeKey, schedule);
+        return pending?.then ? pending.then(() => watchPreparation(this, 'rosterSetup', upload)) : upload();
+      });
+      const activate = () => {
+        check();
+        if (uploads) {
+          // Keep held keys without replaying menu motion or completed taps.
+          this.input.consumeMouse();
+          this.input.endFrame();
+          this.input.resetSprintTaps();
+        }
+        showing = true;
+        this.hud.show(true);
+        this.perf?.timing.newMatch();
+        this.match.state = 'live';
+        this.started = true;
+      };
+      if (!uploads) return activate();
+      this.match.state = 'preparing';
+      return uploads.then(activate).catch(fail);
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  spawnPlayer() {
+    const sp = this.match.pickSpawn(this.player);
+    this._pendingShells.length = 0;
+    this.audio?.cancelPendingActions?.();
+    this.renderer.damagePulse = this.renderer.ads = 0;
+    this.player.spawn(sp.pos, sp.yaw);
+    for (const w of this.inventory) w.resetForSpawn();
+    this.breath = 1;
+    this.grenades = 2;
+    this.slot = 0;
+    this.currentWeapon = this.inventory[0];
+    if (this.viewmodel.reloading) this.viewmodel.endReload();
+    this.viewmodel.setWeapon(this.currentWeapon, true);
+    this.currentWeapon.equip();
+    this.deathInfo = null;
+    this.cook = null;
+    this._adsToggle = false;
+    this.input.sprintTap = false;
+    this.input.resetSprintTaps?.();
+    this.input.inspectWeapon = null;
+    this.input.returnAction = null;
+    this.input.drawReload = null;
+    this.hud.prompt('');
+    this.aimRecoil.reset();
+    if (this.mode.range) this.mode.range.minHalfWidth = sp.minHalfWidth;
+    this.fpcam.resetForSpawn(sp.minHalfWidth);
+    this.hud.onSpawn?.();
+  }
+
+  addBot(team) {
+    const bot = new Bot(this, team, this.settings.botDifficulty);
+    bot.model = this.charTemplate.instance(team);
+    // Prepare the respawn handoff here so the first live frame never clones a roster of skeletons.
+    bot.spareModel = this.charTemplate.instance(team);
+    bot.spareModel.root.visible = false;
+    // Three visits invisible subtrees during every world matrix update.
+    // Bot.spawn attaches the spare when it becomes the live model.
+    // Register both models before any material or scene hook can fail so
+    // cancellation and errors can release their owned geometry and skeletons.
+    this.bots.push(bot);
+    this.actors.push(bot);
+    this.renderer.scene.add(bot.model.root);
+    for (const { root } of [bot.model, bot.spareModel]) {
+      root.traverse((o) => { if (o.isMesh) for (const m of Array.isArray(o.material) ? o.material : [o.material]) this.materials.applyIndoor(m); });
+    }
+    return bot;
+  }
+
+  spawnBot(bot) {
+    const sp = this.match.pickSpawn(bot);
+    const p = this.nav.closest(sp.pos) ?? sp.pos;
+    if (!bot.agent) bot.agent = this.nav.addAgent(p);
+    bot.spawn(p, sp.yaw);
+    bot.model.attachWeapon(bot);
+  }
+
+  alertBots(source, radius, kind = 'shot') {
+    const pos = source.position;
+    for (const b of this.bots) {
+      if (b === source || !b.alive) continue;
+      if (b.position.distanceToSquared(pos) < radius * radius) b.hear(source, pos, kind, radius);
+    }
+  }
+
+  // ------------------------------------------------------------------ combat hooks
+  onBulletImpact(point, normal, surface, dir, bullet, exit = false) {
+    this.effects.impact(point, normal, surface, dir);
+    const d = point.distanceTo(this.player.position);
+    if (d < 40 && !exit) {
+      const key = 'imp_' + (surface === 'plaster' || surface === 'brick' ? 'concrete' : surface === 'fabric' ? 'dirt' : surface);
+      if (this.audio.has(key)) this.audio.play(key, { pos: point, volume: 0.45, ref: 2, rolloff: 1.5 });
+      else this.audio.impact(point, surface);
+    }
+  }
+
+  onActorHit(actor, dmg, attacker, info) {
+    if (!actor.alive) return;
+    if (this.mode.teams && attacker && actor !== attacker && attacker.team === actor.team && !this.mode.friendlyFire) return;
+    const dealt = actor.takeDamage(dmg, attacker, info);
+    if (attacker === this.player && dealt > 0 && actor !== this.player) {
+      const kill = !actor.alive;
+      const ms = this.matchStats;
+      // One confirm per frame (shotgun pellets would otherwise machine-gun the hit sound).
+      const sameFrame = this._lastHitFrame === this.frame;
+      this._lastHitFrame = this.frame;
+      if (!sameFrame && info.type !== 'grenade' && info.type !== 'melee') ms.hits++;
+      if (info.headshot) ms.headshots += sameFrame ? 0 : 1;
+      ms.damage += dealt;
+      this.hud.hitmarker(kill ? 'kill' : info.headshot ? 'head' : 'hit');
+      if (kill) {
+        this.audio.ui(info.headshot ? 'headkill' : 'kill');
+        // Kill punch: tiny upward camera nudge + shake, enough to feel it without losing aim.
+        this.fpcam.addKick(-0.006, 0, (Math.random() - 0.5) * 0.012);
+        this.fpcam.addTrauma(0.07);
+      } else if (!sameFrame) this.audio.ui(info.headshot ? 'headshot' : 'hit');
+    }
+    if (this.audio.has('imp_flesh') && info.point && info.point.distanceTo(this.player.position) < 30) this.audio.play('imp_flesh', { pos: info.point, volume: 0.35 });
+    // Blood decal on wall behind.
+    if (info.point && info.dir && Math.random() < 0.5) {
+      const hit = this.physics.raycast(info.point, info.dir, 3, G.WORLD);
+      if (hit) this.effects.decals.blood.add(hit.point, hit.normal);
+    }
+  }
+
+  onPlayerDamaged(amount, attacker, info) {
+    this.renderer.setDamage(Math.min(1, amount / 40));
+    this.fpcam.addTrauma(Math.min(0.35, amount / 100));
+    // Flinch: pushes view away from the hit direction a little (aim punch).
+    this.fpcam.addKick(rand(0.01, 0.03), rand(-0.02, 0.02), rand(-0.03, 0.03));
+    const src = info.origin || attacker?.position;
+    if (src && attacker !== this.player) this.hud.damageFrom(src, amount);
+    this.audio.ui('hurt');
+  }
+
+  onSuppressed(amt) {
+    this.fpcam.addTrauma(0.05 * amt);
+    this.renderer.setDamage(0.05 * amt);
+  }
+
+  onActorKilled(victim, killer, info) {
+    notifyAllyLoss(this, victim);
+    this.match.onKill(victim, killer, info);
+    if (victim === this.player) {
+      this.deathInfo = {
+        killer, weapon: info.weapon ? (WEAPONS[info.weapon]?.name ?? info.weapon) : info.type === 'grenade' ? 'Frag Grenade' : info.type === 'fall' ? 'Fall damage' : 'Melee',
+        headshot: info.headshot, distance: info.distance ?? (killer ? killer.position.distanceTo(victim.position) : 0),
+        killerHp: killer && killer !== victim ? Math.max(1, Math.ceil(killer.health)) : 0,
+      };
+      // Quick respawn: deploy allowed after RESPAWN_MIN, automatic at RESPAWN_AUTO.
+      this.respawnTimer = Game.RESPAWN_MIN;
+      // Dying with a cooked frag drops it.
+      if (this.cook != null) {
+        this.grenades--;
+        this.throwGrenade(victim, victim.position.clone().setY(victim.position.y + 1), null, Math.max(0.05, Game.FUSE - this.cook));
+        this.grenadeObjs[this.grenadeObjs.length - 1].vel.set(0, 1, 0);
+        this.cook = null;
+        this.hud.prompt('');
+      }
+      this.deathTime = this.time;
+      this.player.velocity.set(0, 0, 0);
+      this.audio.ui('hurt');
+    }
+  }
+
+  // ------------------------------------------------------------------ grenades
+  throwGrenade(owner, from, to, fuse = 3.2) {
+    const dir = to ? to.clone().sub(from) : null;
+    let vel;
+    if (owner === this.player) {
+      const f = new THREE.Vector3(0, 0, -1).applyQuaternion(this.renderer.camera.quaternion);
+      vel = f.multiplyScalar(17).add(new THREE.Vector3(0, 3.5, 0)).add(this.player.velocity.clone().multiplyScalar(0.6));
+    } else {
+      // Ballistic arc to target (45° launch, solve speed).
+      const flat = Math.hypot(dir.x, dir.z);
+      const g = 9.81, ang = 40 * DEG;
+      const v = Math.sqrt((g * flat * flat) / (2 * Math.cos(ang) ** 2 * Math.max(0.5, flat * Math.tan(ang) - dir.y)));
+      const h = new THREE.Vector3(dir.x, 0, dir.z).normalize();
+      vel = h.multiplyScalar(Math.cos(ang) * Math.min(v, 22)).add(new THREE.Vector3(0, Math.sin(ang) * Math.min(v, 22), 0));
+    }
+    const mesh = new THREE.Mesh(this._grenadeGeometry, this._grenadeMaterial);
+    mesh.scale.set(1, 1.3, 1);
+    mesh.castShadow = true;
+    mesh.position.copy(from);
+    this.renderer.scene.add(mesh);
+    this.grenadeObjs.push({ mesh, vel, owner, fuse, bounces: 0 });
+    this.audio.click('cloth', owner === this.player ? null : from, 0.8);
+    owner.model?.playUpper?.('throw');
+  }
+
+  _updateGrenades(dt) {
+    for (let i = this.grenadeObjs.length - 1; i >= 0; i--) {
+      const g = this.grenadeObjs[i];
+      g.fuse -= dt;
+      g.vel.y -= 9.81 * dt;
+      const step = g.vel.clone().multiplyScalar(dt);
+      const len = step.length();
+      if (len > 1e-5) {
+        const hit = this.physics.raycast(g.mesh.position, step.clone().divideScalar(len), len + 0.05, G.WORLD);
+        if (hit) {
+          g.mesh.position.copy(hit.point).addScaledVector(hit.normal, 0.06);
+          const vn = hit.normal.clone().multiplyScalar(g.vel.dot(hit.normal));
+          g.vel.sub(vn).multiplyScalar(0.6).addScaledVector(vn, -0.35);
+          if (g.bounces++ < 4 && vn.length() > 1) this.audio.impact(hit.point, 'metal');
+        } else g.mesh.position.add(step);
+      }
+      g.mesh.rotation.x += dt * 8; g.mesh.rotation.z += dt * 5;
+      if (g.fuse <= 0) {
+        // Consume before dispatch. A failure partway through the effect
+        // must never replay the explosion on the next frame or on Retry.
+        this.grenadeObjs.splice(i, 1);
+        this.renderer.scene.remove(g.mesh);
+        this.explode(g.mesh.position.clone(), g.owner);
+      }
+    }
+  }
+
+  explode(pos, owner) {
+    this.effects.explosion(pos);
+    this.audio.explosion(pos);
+    const pd = pos.distanceTo(this.player.position);
+    const near = clamp(1 - pd / 25, 0, 1);
+    this.fpcam.addTrauma(near * 0.9);
+    this.fpcam.dip.impulse(-near * 2.5);
+    if (this.player.alive) {
+      this.audio.concussion(clamp(1 - pd / 14, 0, 1));
+      if (pd < 10) this.hud.flash(clamp(1 - pd / 10, 0, 1) * 0.55);
+    }
+    for (const a of this.actors) {
+      if (!a.alive) continue;
+      const c = a.center;
+      const d = c.distanceTo(pos);
+      if (d > 8) continue;
+      if (!this.physics.lineOfSight(pos.clone().setY(pos.y + 0.3), c)) continue;
+      const dmg = d < 3.5 ? 150 : 150 * (1 - (d - 3.5) / 4.5);
+      if (this.mode.teams && owner && a !== owner && a.team === owner.team) continue;
+      this.onActorHit(a, Math.round(dmg), owner, { type: 'grenade', point: c, origin: pos.clone(), dir: c.clone().sub(pos).normalize(), weapon: null, distance: owner ? owner.position.distanceTo(a.position) : 0 });
+    }
+    this.alertBots({ position: pos }, 50, 'ambient');
+  }
+
+  // ------------------------------------------------------------------ player weapon
+  _ejectShell(big = false, delay = 0) {
+    const vm = this.viewmodel;
+    if (!vm.rig) return;
+    if (delay > 0) {
+      this._pendingShells.push({ due: this.time + delay, big, rig: vm.rig });
+      return;
+    }
+    const p = vm.worldPoint(vm.rig.eject);
+    if (!p) return;
+    const cam = this.renderer.camera;
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion);
+    const v = right.multiplyScalar(rand(2.2, 3.4)).addScaledVector(up, rand(1.2, 2.2)).add(this.player.velocity);
+    this.effects.shells.spawn(p, v, big);
+  }
+
+  _updateShells() {
+    // Delayed visual cues belong to one rig and the simulation clock. A wall
+    // timer can outlive a pause, a model change, or even the whole match.
+    for (let i = this._pendingShells.length - 1; i >= 0; i--) {
+      const cue = this._pendingShells[i];
+      const active = this.player.alive && cue.rig === this.viewmodel.rig;
+      if (active && cue.due > this.time) continue;
+      this._pendingShells.splice(i, 1);
+      if (active) this._ejectShell(cue.big);
+    }
+  }
+
+  // Input is resolved before the render camera updates. Use this tick's eye,
+  // including the current lean and any low ceiling over a stance transition.
+  _actionOrigin() {
+    const origin = this.player.eyePosition.clone();
+    this.player.constrainEye(origin);
+    return origin;
+  }
+
+  _playerFire(shot) {
+    const w = this.currentWeapon, s = w.stats, p = this.player;
+    this.matchStats.shots++;
+    const cam = this.renderer.camera;
+    const origin = this._actionOrigin();
+    // Bullets follow the true aim (player yaw/pitch), never the visual layers on the camera (kick spring,
+    // shake, head-bob curves): the punch is felt, not a hidden aim offset.
+    const cp = Math.cos(p.pitch);
+    const fwd = new THREE.Vector3(-Math.sin(p.yaw) * cp, Math.sin(p.pitch), -Math.cos(p.yaw) * cp);
+    const spread = shot.spread ?? w.currentSpread(Math.hypot(p.velocity.x, p.velocity.z) / 4.6, !p.grounded, p.crouching && !p.sliding);
+    const muzzleW = this.viewmodel.worldPoint(this.viewmodel.rig.muzzle)?.sub(cam.position).add(origin) || origin;
+    // Only wait on shots actually started. An exception during an immediate
+    // contact can leave the rest of a batch unlaunched.
+    const practice = this.mode.range?.begin(0);
+    for (let i = 0; i < shot.pellets; i++) {
+      const d = applySpread(fwd, spread);
+      if (practice) practice.pending++;
+      this.ballistics.fire(p, origin, d, s, { tracer: shot.pellets > 1 ? i < 2 : (w.shotIndex % 3 === 1), pellet: shot.pellets > 1, tracerFrom: muzzleW, practice });
+    }
+    // True recoil: eased into the aim by AimRecoil (stance/ADS/attachments already applied in Weapon._fire).
+    this.aimRecoil.add(shot.pitch, shot.yaw);
+    // Keep the visual camera response coupled to the motion of the rig.
+    // Spring3 takes velocity, not an angle. Give the pitch a short accent
+    // without amplifying sideways jitter or changing the player's aim.
+    const kickScale = Math.sqrt(s.kick) * (1 - w.adsT * 0.72) * (this.settings.reduceMotion ? 0.4 : 1);
+    // The full-screen overlay already magnifies camera travel with the world.
+    const fullScreen = scopeView(s, this.settings) === 'overlay';
+    const pitchSpeed = this.settings.reduceMotion ? 0.047 * kickScale
+      : Math.min(0.34, 0.24 * Math.sqrt(s.kick)) * (fullScreen ? 1 - w.adsT * 0.6 : 1);
+    const side = shot.yaw / Math.max(1e-4, Math.abs(shot.pitch) + Math.abs(shot.yaw));
+    this.fpcam.addKick(pitchSpeed, side * 0.01 * kickScale, -side * 0.014 * kickScale);
+    this.viewmodel.onFire(shot);
+    // Audio: sampled shot (near) with pitch variance; procedural low layer for punch.
+    const key = s.sample + '_near';
+    if (this.audio.has(key)) {
+      const sup = s.suppressed;
+      this.audio.play(key, { volume: sup ? 0.32 : 0.95, pitch: (s.samplePitch ?? 1) * (sup ? 1.12 : 1), pitchVar: 0.04, reverb: sup ? 0.12 : 0.4 });
+      if (sup) this.audio.gunshot({ ...s.sound, volume: 0.6 }, null);
+      else this.audio.gunshot({ ...s.sound, volume: 0.35, mech: 0.6 }, null);
+    } else this.audio.gunshot(s.sound, null);
+    // World muzzle light (lights up the surroundings).
+    if (!s.suppressed) this.effects.flashLight(muzzleW.clone().addScaledVector(fwd, 0.3), 18 * flashProfile(s.att.muzzle).light, 0.05, { worldOnly: true });
+    if (!s.tube && !(s.modes[0] === 'bolt')) this._ejectShell(false, 0.012);
+    p.lastFiredTime = this.time - (shot.age ?? 0);
+    this.alertBots(p, s.suppressed ? 18 : 80);
+    // Muzzle smoke after sustained fire.
+    if (w.shotIndex > 6 && Math.random() < 0.3) this.effects.smoke.spawn({ x: muzzleW.x, y: muzzleW.y, z: muzzleW.z, vy: 0.4, life: 1.5, size0: 0.05, size1: 0.35, alpha: 0.1, drag: 2, color: [0.9, 0.9, 0.9] });
+  }
+
+  _meleeHit() {
+    const p = this.player, cam = this.renderer.camera;
+    const origin = this._actionOrigin();
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+    for (const b of this.bots) {
+      if (!b.alive || (this.mode.teams && b.team === p.team)) continue;
+      const to = b.center.sub(origin);
+      const d = to.length();
+      if (d > 2.2) continue;
+      if (to.normalize().dot(fwd) < 0.7) continue;
+      // Backstab if behind the bot.
+      const bf = new THREE.Vector3(-Math.sin(b.yaw), 0, -Math.cos(b.yaw));
+      const back = bf.dot(new THREE.Vector3(fwd.x, 0, fwd.z).normalize()) > 0.5;
+      this.onActorHit(b, back ? 100 : 55, p, { type: 'melee', point: b.center, dir: fwd, weapon: null, distance: d });
+      this.audio.play('imp_flesh', { volume: 0.9 });
+      this.fpcam.addTrauma(0.15);
+      return;
+    }
+    const hit = this.physics.raycast(origin, fwd, 2, G.WORLD);
+    if (hit) { this.effects.impact(hit.point, hit.normal, hit.data.surface || 'concrete', fwd); this.audio.impact(hit.point, hit.data.surface); this.fpcam.addTrauma(0.1); }
+  }
+
+  requestInspect() {
+    const w = this.currentWeapon;
+    if (!w || !this.player.alive || this.viewmodel.holstering || this.cook != null) return;
+    if (w.state === 'inspect' || this.input.inspectWeapon === w) {
+      this.input.inspectWeapon = null;
+      w.cancelInspect();
+      return;
+    }
+    // Opening from the menu can coincide with a draw or reload. Queue only
+    // for this particular model and yield to any new action in the meantime.
+    this._adsToggle = false;
+    this.input.inspectWeapon = w;
+  }
+
+  switchSlot(i) {
+    if (!this.inventory[i] || !this.player.alive) return;
+    if (i !== this.slot) this.input.returnAction = this.input.inspectWeapon = null;
+    if (this.input.drawReload !== this.inventory[i]) this.input.drawReload = null;
+    if (this.viewmodel.holstering) {
+      this.viewmodel.reverseHolster(i === this.slot);
+      return;
+    }
+    if (i === this.slot) return;
+    this.input.sprintTap = false;
+    this.currentWeapon.cancelReload();
+    if (this.currentWeapon.state === 'reload') this.currentWeapon._setState('idle');
+    // Holster (lower-out) first, then swap; the new weapon's equip plays the draw.
+    const outgoing = this.currentWeapon;
+    const drawTime = outgoing.state === 'equip' ? outgoing.stateTime : null;
+    // The animation owns completion. Repeated reversals can last over a second.
+    outgoing._setState('equip', Infinity);
+    this.viewmodel.holster(this.inventory[i], (cancelled) => {
+      if (cancelled) {
+        // A rapid reversal can finish while the original draw is still
+        // playing. The visual draw kept advancing throughout the reversal.
+        if (drawTime != null && drawTime + outgoing.stateTime < outgoing.stats.equip) {
+          outgoing.stateTime += drawTime;
+          outgoing.stateDur = outgoing.stats.equip;
+          if (this.input.returnAction === 'reload') this.input.drawReload = outgoing;
+        } else outgoing._setState('idle');
+        return;
+      }
+      this.slot = i;
+      this.currentWeapon = this.inventory[i];
+      this.viewmodel.setWeapon(this.currentWeapon);
+      this.currentWeapon.equip();
+    });
+  }
+
+  // ------------------------------------------------------------------ main loop
+  update(dt) {
+    if (!(dt > 0)) dt = 0; // never step backwards (slow first frame / clock skew)
+    // The scope and lighting probe can draw during viewmodel.update, before the composer runs.
+    if (!window.__qaSkipRender) this.renderer.renderer.info.reset();
+    const inp = this.input, p = this.player, s = this.settings;
+    const timing = this.perf?.timing;
+    const live = !this.paused && this.started;
+    const m = inp.consumeMouse(dt);
+    if (!live || !p.alive) {
+      inp.sprintTap = false;
+      inp.returnAction = null;
+      inp.drawReload = null;
+    }
+    // Focus loss releases held keys without a deliberate throw, even across a quick relock.
+    if (inp.wasCleared && this.cook != null) {
+      this.cook = null;
+      this.hud.prompt('');
+    }
+    if (inp.justReleased('scoreboard')) this.hud.scoreboard(false);
+    // Assembly and uploads can be cancelled between batches. Leave
+    // both the match clock and its first presented pose untouched.
+    if (this.match?.state === 'preparing') { inp.endFrame(); return; }
+
+    // A live match has one clock. Hold perception deadlines, physics and
+    // animation together, while draining input even on a quick relock.
+    if (this.started && this.paused && !this._benchRunning && this.match?.state === 'live') {
+      const r = this.renderer;
+      if (!this._pausedFrame) {
+        this.audio.pausePendingActions?.();
+        this.hud.update(0);
+        this.audio.setMuffle(0.75, 0);
+        this.adaptive?.update(false);
+        this._pausedFrame = true;
+      }
+      // Keep the last image under the menu. A resize clears the canvas,
+      // and an explicit performance capture needs a fresh rendered frame.
+      if (!window.__qaSkipRender && (this._pauseSize !== r.internalSize || this.perf?._waiters?.length)) {
+        if (timing) timing.phase = 'render';
+        if (this.mode.range) this.fpcam.resizeWorld(this.mode.range.minHalfWidth, true);
+        this.fpcam.updateViewProjection(this.currentWeapon);
+        withPausedSleeves(this.viewmodel.rig, r.viewCamera, () => {
+          r.render(0, p.alive ? clamp(1 - p.health / 40, 0, 1) : 0.6, this.viewmodel.holder.visible);
+        });
+        this._pauseSize = r.internalSize;
+      }
+      inp.endFrame();
+      return;
+    }
+    if (this._pausedFrame) {
+      this._pausedFrame = false;
+      this._pauseSize = null;
+      this._homeSize = null;
+      this.renderer.resetFrameTiming?.();
+      this.hud.resetFrameTiming?.();
+      if (this.adaptive) this.adaptive.last = 0;
+    }
+    this.time += dt;
+    this.frame++;
+    if (live) {
+      // A live reset uses the equipped pair. Don't wait for a pending menu
+      // selection or schedule a late reset that could launch over another mode.
+      if (this.mode.range && inp.justPressed('interact')) {
+        this._beginMatch('range');
+        // Unlike menu starts, a live reset can share a frame with a jump or prone tap.
+        p.settleSpawn();
+      }
+      this.match.update(dt);
+      const w = this.currentWeapon;
+      if (p.alive) {
+        // Match centre-screen travel per mouse count to the displayed view.
+        // A picture-in-picture lens has its own projection. Blend to its
+        // inverse magnification without filtering or delaying mouse input.
+        const camera = this.renderer.camera;
+        const hipFov = this.fpcam.hipFov; // Match the base projection of the displayed frame.
+        // FPCamera stops updating the projection within 0.01° of its target.
+        const zoomK = camera.fov < hipFov - 0.01 ? Math.tan(camera.fov * DEG / 2) / Math.tan(hipFov * DEG / 2) : 1;
+        const blend = scopeView(w.stats, s) === 'lens' ? lensBlend(w.adsT) : 0;
+        const gain = blend ? zoomK + (1 / w.lensZoom() - zoomK) * blend : zoomK;
+        const sens = s.sensitivity * gain * (1 + (s.adsSensMult - 1) * w.adsT);
+        const pitchBefore = p.pitch, yawBefore = p.yaw;
+        p.look(m.x, s.invertY ? -m.y : m.y, sens);
+        // Player pulling against recoil reduces the part that would settle back by itself.
+        this.aimRecoil.look(p.pitch - pitchBefore, p.yaw - yawBefore);
+
+        // Sniper scope sway + hold breath.
+        if (w.stats.overlay && w.adsT > OVERLAY_START) {
+          const holding = inp.is('sprint');
+          if (holding && this.breath > 0) this.breath = Math.max(0, this.breath - dt / 5);
+          else this.breath = Math.min(1, this.breath + dt / 4);
+          const amp = (holding && this.breath > 0 ? 0.08 : 1) * 0.22 * DEG * (w.stats.sway ?? 1) * (p.crouching ? 0.6 : 1);
+          p.yaw += Math.cos(this.time * 0.9) * amp * dt * 2.2;
+          p.pitch += Math.sin(this.time * 1.7) * amp * dt * 2.2;
+        }
+
+        if (inp.justPressed('inspect')) this.requestInspect();
+        if (!s.toggleAds) this._adsToggle = false;
+        else if (inp.justPressed('aim')) this._adsToggle = !this._adsToggle;
+        // A reversal finishes in the view update. Consume its last tap on the
+        // first free frame, unless a new action has superseded it.
+        const clicked = inp.justPressed('fire'), reload = inp.justPressed('reload');
+        const pending = !this.viewmodel.holstering && w.state === 'idle' && !p.mantle
+          && !clicked && !reload ? inp.returnAction : null;
+        if (!this.viewmodel.returningToSlot || p.mantle) inp.returnAction = null;
+        // An intentional tap must survive the sprint-out transition even when Shift
+        // stays down. Drop it on focus loss, a slot change or any unrelated action.
+        const pressed = clicked || pending === 'fire', firing = inp.is('fire');
+        if (w.state !== 'idle' || p.mantle || w.ammo <= 0 || !w.sprintLock) inp.sprintTap = false;
+        else if (pressed) inp.sprintTap = true;
+        // Movement command.
+        const cmd = {
+          taps: inp.movementTaps?.(),
+          moveX: (inp.is('right') ? 1 : 0) - (inp.is('left') ? 1 : 0),
+          moveY: (inp.is('forward') ? 1 : 0) - (inp.is('back') ? 1 : 0),
+          sprint: inp.is('sprint') && !pressed && !firing && !inp.sprintTap && !(w.stats.overlay && w.adsT > 0.5),
+          sprintPressed: inp.justPressed('sprint'),
+          sprintDoubleTap: inp.sprintDoubleTap,
+          crouchPressed: inp.justPressed('crouch'),
+          crouchHeld: inp.is('crouch'),
+          pronePressed: inp.justPressed('prone'),
+          jumpPressed: inp.justPressed('jump'),
+          jumpHeld: inp.is('jump'),
+          aim: s.toggleAds ? this._adsToggle : inp.is('aim'),
+          walk: inp.down.has('AltLeft'),
+          leanLeft: inp.is('leanLeft'),
+          leanRight: inp.is('leanRight'),
+        };
+        p.update(dt, cmd, w);
+        p.regen(dt);
+        if (p.health < 35) {
+          this._hb = (this._hb ?? 0) - dt;
+          if (this._hb <= 0) { this.audio.heartbeat(1 - p.health / 50); this._hb = 0.55 + p.health / 70; }
+        }
+
+        // Weapon actions.
+        // Resolve the final request before a transient switch can cancel another action.
+        const wheelSlot = m.wheel ? 1 - this.slot : -1;
+        const slot = inp.lastPressedIndex(SLOT_ACTIONS, wheelSlot);
+        const reloadLast = reload && (slot === -1 || inp.lastPressedIndex(SLOT_AND_RELOAD, wheelSlot) === SLOT_ACTIONS.length);
+        if (slot !== -1) this.switchSlot(slot);
+        if (this.viewmodel.returningToSlot && !p.mantle && (clicked || reloadLast)) {
+          inp.returnAction = clicked ? 'fire' : 'reload';
+        }
+        if (inp.justPressed('fireMode')) w.cycleMode();
+        const interrupt = inp.justPressed('melee') || inp.justPressed('grenade') || this.cook != null;
+        // Bind a tap during lowering/drawing to that exact destination.
+        // If both keys landed in one long frame, their order still matters.
+        if (inp.drawReload || reloadLast) {
+          const target = this.viewmodel.incomingWeapon ?? w;
+          if (interrupt || pressed || firing || p.mantle || inp.justPressed('inspect')) {
+            inp.drawReload = null;
+          } else if (reloadLast && w.state === 'equip' && !this.viewmodel.returningToSlot) {
+            inp.drawReload = target;
+          } else if (inp.drawReload !== target) inp.drawReload = null;
+        }
+        const drawReady = inp.drawReload === w && !this.viewmodel.holstering &&
+          (w.state === 'idle' || (w.state === 'equip' && w.stateTime + dt >= w.stateDur));
+        if (drawReady) inp.drawReload = null;
+        if (interrupt) w.cancelInspect();
+        if (inp.inspectWeapon) {
+          if (inp.inspectWeapon !== w || interrupt || pressed || firing || reload || pending || drawReady ||
+              cmd.aim || p.sprinting || p.mantle || this.viewmodel.holstering) inp.inspectWeapon = null;
+          else if (w.state === 'idle' && !w.burstLeft) {
+            inp.inspectWeapon = null;
+            w.inspect();
+          }
+        }
+        if (inp.justPressed('laser') && w.stats.beam) { w.laserOn = !w.laserOn; this.audio.play('switch', { volume: 0.4 }); }
+        if (inp.justPressed('melee') && w.melee()) p.spawnProtect = 0;
+        // Contact follows the live animation clock, so a pause freezes it and a switch cancels it.
+        if (w.state === 'melee' && w.stateTime < 0.16 && w.stateTime + dt >= 0.16) this._meleeHit();
+        // Frag: press pulls the pin, holding cooks it, release throws (fuse keeps counting).
+        if (inp.justPressed('grenade') && this.grenades > 0 && w.state !== 'melee' && this.cook == null) {
+          this.cook = 0;
+          this.audio.play('switch', { volume: 0.45, pitch: 1.4 });
+        }
+        if (this.cook != null) {
+          this.cook += dt;
+          const left = Game.FUSE - this.cook;
+          if (!inp.is('grenade') || left <= 0.05) {
+            this.grenades--;
+            p.spawnProtect = 0;
+            const from = this._actionOrigin();
+            from.y -= 0.1;
+            this.throwGrenade(p, from, null, Math.max(0.05, left));
+            this.cook = null;
+            this.viewmodel.releaseThrow();
+            this.hud.prompt('');
+          } else if (this.cook > 0.18) {
+            this.hud.prompt(`<span class="cook ${left < 1.2 ? 'hot' : ''}"><i style="--p:${((left / Game.FUSE) * 100).toFixed(0)}%"></i>${tr('COOKING')} ${left.toFixed(1)}s</span>`);
+          }
+        }
+        if (inp.pressed.has('Mouse1') && w.stats.variable) w.toggleZoom();
+        const releaseTap = inp.sprintTap && w.sprintLock <= dt;
+        if (releaseTap || p.mantle || w.state !== 'idle') inp.sprintTap = false;
+        const winput = {
+          fire: firing, firePressed: pressed || (releaseTap && !p.mantle && w.state === 'idle'),
+          fireReleased: inp.justReleased('fire'), aim: cmd.aim && !p.mantle,
+          sprinting: p.sprinting || !!p.mantle, mantling: !!p.mantle,
+          reloadPressed: drawReady || (w.state !== 'equip' && (reload || pending === 'reload')),
+          canFire: !p.mantle && p.spawnProtect <= 1.3,
+          crouched: p.crouching && !p.sliding, moveF: Math.hypot(p.velocity.x, p.velocity.z) / 4.6, airborne: !p.grounded,
+        };
+        const shots = w.update(dt, winput);
+        if (shots.length) p.spawnProtect = 0;
+        // Advance aim up to each scheduled shot, then through the rest of
+        // this frame. Even two shots delivered together have time between them.
+        let remaining = dt;
+        for (let i = 0; i <= shots.length; i++) {
+          const shot = shots[i], age = shot?.age ?? 0;
+          if (remaining > age) {
+            const elapsed = this.time - age - (p.lastFiredTime ?? -9);
+            const rec = this.aimRecoil.update(remaining - age, w, elapsed);
+            p.pitch = clamp(p.pitch + rec.dp, -89 * DEG, 89 * DEG);
+            p.yaw += rec.dy;
+          }
+          if (shot) {
+            timing?.markFirstShot?.();
+            this._playerFire(shot);
+          }
+          remaining = age;
+        }
+        this.currentSpread = w.currentSpread(winput.moveF, winput.airborne, winput.crouched);
+      } else {
+        this.respawnTimer -= dt;
+        if (this.respawnTimer <= 0 && (inp.justPressed('jump') || inp.justPressed('fire') || this.respawnTimer < -(Game.RESPAWN_AUTO - Game.RESPAWN_MIN))) this.spawnPlayer();
+        // Death cam: look at killer.
+        if (this.deathInfo?.killer && this.deathInfo.killer.alive) {
+          const k = this.deathInfo.killer.head;
+          const d = k.sub(this.renderer.camera.position);
+          const ty = Math.atan2(-d.x, -d.z), tp = Math.atan2(d.y, Math.hypot(d.x, d.z));
+          const dy = THREE.MathUtils.euclideanModulo(ty - p.yaw + Math.PI, 2 * Math.PI) - Math.PI;
+          p.yaw += dy * Math.min(1, dt * 3);
+          p.pitch += (tp - p.pitch) * Math.min(1, dt * 3);
+        }
+        if (!p.alive) {
+          p.eyeHeight.target = 0.35;
+          p.eyeHeight.update(dt);
+        }
+      }
+      if (inp.justPressed('scoreboard') && inp.is('scoreboard')) this.hud.scoreboard(true);
+
+      // Bots & world simulation.
+      timing?.stage('playerAndMatch');
+      for (const b of this.bots) b.update(dt);
+      timing?.stage('bots');
+      if (!this.mode.range) this.nav.update(dt);
+      timing?.stage('navigation');
+      this.ballistics.update(dt);
+      this._updateGrenades(dt);
+      // Refresh the ring and HUD after movement and eliminations. Match.update already credited this tick.
+      if (this.mode.control && this.match.state === 'live') this.match.updateControl(0);
+      this.audio.updatePendingActions?.();
+      this.uavTime = Math.max(0, this.uavTime - dt);
+    }
+    this.physics.step(dt);
+    timing?.stage('worldPhysics');
+
+    // Camera + viewmodel.
+    const lobby = !this.started && this.paused && !this._benchRunning && this.menu?.isOpen && this.menu.page !== 'end';
+    if (lobby && this._deferredRigs) this._prepareRigs();
+    this.fpcam.update(dt, p, this.currentWeapon, this.mode.range?.minHalfWidth, lobby, this.viewmodel.rig?.aim);
+    this.renderer.camera.updateMatrixWorld();
+    // The scope draws inside ViewModel.update from the same eye as the main pass.
+    // Finish visibility and newly revealed poses before either draw caches transforms.
+    this.pvs?.update();
+    this.botOcclusion.update();
+    timing?.stage('cameraAndVisibility');
+    const scene = this.renderer.scene;
+    if (scene) scene._botDrawFrame = this.frame;
+    try { this.viewmodel.update(dt, { weapon: this.currentWeapon, player: p, mouse: m, fpcam: this.fpcam }); }
+    finally { if (scene) scene._botDrawFrame = undefined; }
+    this.viewmodel.holder.visible = p.alive && this.started && !this.viewmodel.foregroundHidden;
+    timing?.stage('hands');
+    if (timing) timing.phase = 'audio listener';
+    this.audio.updateListener(this.renderer.camera);
+    if (timing) timing.phase = 'effects';
+    if (live && this._pendingShells.length) this._updateShells();
+    this.effects.update(dt, this.renderer.camera);
+    this.ambience?.update(dt);
+    this.lightPool?.update(dt);
+    timing?.stage('effects');
+    if (this.started) this.hud.update(live ? dt : 0); // HUD timers freeze while paused
+    // Muffle on low health (visual + audio).
+    const lowHealth = p.alive ? clamp(1 - p.health / 40, 0, 1) : 0.6;
+    this.audio.setMuffle(live || !this.started ? lowHealth * 0.55 : 0.75, dt);
+    // QA harness hook: skip GPU work on frames that are only advancing the simulation.
+    this.adaptive?.update(live);
+    timing?.render();
+    // The static menu pages are DOM-only. Reuse the last successful 3D frame
+    // until a resize, settings change or capture. Leave live play untouched.
+    const economical = s.renderBudget === 'auto' || s.renderBudget === 'lean';
+    const still = this.renderer.gpuInfo?.software || this.renderer.features?.lean ||
+      (economical && STATIC_MENU_PAGES.has(this.menu?.page));
+    const backdrop = lobby && window.__qaFixedDt == null && !window.__qaSkipRender &&
+      (this.menu.page === 'home' || (still && STATIC_MENU_PAGES.has(this.menu.page)));
+    if (backdrop && dt > 0 && this._homeSize && this._homeSize === this.renderer.internalSize && !this.perf?._waiters?.length) {
+      dt = Math.min(0.1, this.time - this._homeTime);
+      if (still || dt + 1e-6 < 1 / 15) {
+        inp.endFrame();
+        return;
+      }
+    }
+    if (backdrop || this._homeSize) {
+      // Exclude intentionally spaced draws from dynamic resolution. Only
+      // reuse the image after a successful render so failures retry promptly.
+      this.renderer.resetFrameTiming?.();
+      this._homeSize = null;
+    }
+    if (!window.__qaSkipRender) {
+      if (scene) scene._botDrawFrame = this.frame;
+      try { this.renderer.render(dt, lowHealth, this.viewmodel.holder.visible); }
+      finally { if (scene) scene._botDrawFrame = undefined; }
+    }
+    if (backdrop) {
+      this._homeSize = this.renderer.internalSize;
+      this._homeTime = this.time;
+    }
+    if (timing) timing.phase = 'input cleanup';
+    inp.endFrame();
+  }
+}

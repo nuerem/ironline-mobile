@@ -1,0 +1,130 @@
+// node --test tools/qa/quality_settings.test.mjs
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import test from 'node:test';
+
+globalThis.window = {};
+const hooks = registerHooks({ load: (url, ctx, next) => url.endsWith('.css')
+  ? { source: '', format: 'module', shortCircuit: true } : next(url, ctx) });
+const { Menu, DEFAULT_SETTINGS, loadSettings } = await import('../../src/ui/Menu.js');
+const { Assets } = await import('../../src/core/Assets.js');
+hooks.deregister();
+
+// Bind the real settings handlers to the graphics controls under test.
+function panel(tier, preferences = {}) {
+  const s = { ...DEFAULT_SETTINGS, quality: tier, ...preferences };
+  let saved;
+  globalThis.localStorage = { getItem: () => saved, setItem: (_, data) => { saved = data; } };
+  const renderer = {
+    gpuInfo: { tier }, capabilities: { getMaxAnisotropy: () => 1 },
+    applySettings() {
+      this.upscaling = s.upscaling;
+      this.outputSize = { w: 1600, h: 900 };
+      this.internalSize = s.upscaling === 'off' ? this.outputSize : { w: 800, h: 450 };
+    },
+  };
+  const assets = new Assets(renderer, s);
+  const menu = Object.assign(Object.create(Menu.prototype), { s, game: { renderer, assets, audio: { ui() {} } } });
+  const adaptive = Object.assign(new EventTarget(), { type: 'checkbox', dataset: { set: 'adaptiveQuality' } });
+  const dynamic = Object.assign(new EventTarget(), { type: 'checkbox', dataset: { set: 'dynamicRes' } });
+  const scale = {}, resolution = {}, note = {}, groups = { quality: [], upscaling: [], scopeMode: [] };
+  const buttons = menu.settingsHtml().matchAll(/<button class="(on|)" data-seg="(quality|upscaling|scopeMode)" data-v="([^"]+)">([^<]+)<\/button>/g);
+  for (const [, selected, seg, v, textContent] of buttons) {
+    let active = !!selected;
+    groups[seg].push(Object.assign(new EventTarget(), {
+      dataset: { seg, v }, textContent, setAttribute(k, value) { this[k] = String(value); },
+      classList: { contains: () => active, toggle: (_, on) => { active = on; } },
+      parentElement: { querySelectorAll: () => groups[seg] },
+    }));
+  }
+  const controls = {
+    '[data-texture-notice]': note, '[data-set="adaptiveQuality"]': adaptive, '[data-resinfo]': resolution,
+    '[data-set="dynamicRes"]': dynamic, '[data-set="renderScale"]': scale,
+    'input[data-set]': [adaptive, dynamic], '[data-seg]': Object.values(groups).flat(),
+    '[data-seg="quality"]': groups.quality, '[data-seg="upscaling"]': groups.upscaling,
+  };
+  menu.main = { querySelector: key => controls[key], querySelectorAll: key => controls[key] ?? [] };
+  menu.bindPage();
+  const select = (value, key = 'quality') => groups[key].find(b => b.dataset.v === value).dispatchEvent(new Event('click'));
+  const active = key => groups[key].filter(b => b.classList.contains('on')).map(b => b.textContent);
+  return { s, adaptive, dynamic, scale, menu, resolution, note, select, active };
+}
+
+test('scope rendering defaults to FOV for old saves and applies each new choice once', () => {
+  const { s, menu, select, active } = panel(1);
+  for (const scopeMode of [undefined, null, 'invalid']) {
+    localStorage.setItem('ironline.settings', JSON.stringify({ scopeMode }));
+    assert.equal(loadSettings().scopeMode, 'fov');
+  }
+  const applied = [];
+  menu.game.applyScopeMode = () => applied.push(s.scopeMode);
+  assert.deepEqual(active('scopeMode'), ['FOV zoom']);
+  select('pip', 'scopeMode');
+  select('pip', 'scopeMode');
+  assert.deepEqual(active('scopeMode'), ['Picture in picture']);
+  assert.equal(loadSettings().scopeMode, 'pip');
+  select('fov', 'scopeMode');
+  assert.deepEqual(active('scopeMode'), ['FOV zoom']);
+  assert.equal(loadSettings().scopeMode, 'fov');
+  assert.deepEqual(applied, ['pip', 'fov']);
+});
+
+test('returning to Auto uses the detected tier, updates resolution and preserves explicit scaling', () => {
+  for (const [tier, preset, scaling] of [[0, 'Low', 'Performance'], [1, 'Medium', 'Balanced'], [2, 'High', 'Quality']]) {
+    const { s, select, active, resolution, note } = panel(tier, { qualityAuto: false, quality: 3 });
+    select('auto');
+    assert.deepEqual(active('quality'), [`Auto (${preset})`]);
+    assert.deepEqual(active('upscaling'), [scaling]);
+    assert.equal(resolution.textContent, `800×450 → 1600×900 · FSR ${scaling}`);
+    assert.equal(note.hidden, tier === 2);
+    select('dynamic', 'upscaling');
+    select('3');
+    assert.equal(note.hidden, true);
+    select('auto');
+    assert.deepEqual(active('upscaling'), ['Dynamic']);
+    assert.deepEqual([s.quality, s.qualityAuto, s.upscalingAuto, s.upscaling], [tier, true, false, 'dynamic']);
+    assert.deepEqual(loadSettings(), s);
+  }
+});
+
+test('manual Medium and Auto Medium differ in texture budget and adaptation eligibility', () => {
+  for (const adaptiveQuality of [false, true]) {
+    const { s, select, adaptive, note } = panel(1, { adaptiveQuality, adaptiveLevel: 2 });
+    select('auto');
+    assert.equal(s.adaptiveLevel, 2, 'selecting the same preset should keep its active adjustments');
+    select('1');
+    assert.deepEqual([adaptive.disabled, adaptive.checked, note.hidden, s.adaptiveLevel], [true, false, false, 0]);
+    assert.equal(loadSettings().adaptiveQuality, adaptiveQuality);
+    select('auto');
+    assert.deepEqual([adaptive.disabled, adaptive.checked, note.hidden], [false, adaptiveQuality, true]);
+  }
+});
+
+test('Render scale is available only with FSR off and keeps its saved value through preset changes', () => {
+  const { select, scale } = panel(2, { renderScale: 0.75, upscaling: 'quality' });
+  assert.equal(scale.disabled, true);
+  select('3'); // Ultra defaults to Off.
+  assert.equal(scale.disabled, false);
+  select('auto');
+  assert.equal(scale.disabled, true);
+  for (const mode of ['off', 'quality', 'balanced', 'performance', 'dynamic', 'off']) {
+    select(mode, 'upscaling');
+    assert.equal(scale.disabled, mode !== 'off');
+    assert.equal(loadSettings().renderScale, 0.75);
+  }
+});
+
+test('Dynamic locks the switch on without replacing the saved fixed-mode preference', () => {
+  for (const dynamicRes of [false, true]) {
+    const { dynamic, menu, select } = panel(2, { upscaling: 'dynamic', upscalingAuto: false, dynamicRes });
+    assert.deepEqual([dynamic.disabled, dynamic.checked], [true, true]);
+    select('off', 'upscaling');
+    assert.deepEqual([dynamic.disabled, dynamic.checked], [false, dynamicRes]);
+    assert.equal(menu.resInfo(), '1600×900 · FSR off');
+    Object.assign(menu.game.renderer, { internalSize: { w: 880, h: 495 }, dynScale: dynamicRes ? 0.55 : 1 });
+    assert.equal(menu.resInfo(), '880×495 → 1600×900 · ' + (dynamicRes ? 'Dynamic resolution' : 'Upscaled'));
+    select('dynamic', 'upscaling');
+    assert.deepEqual([dynamic.disabled, dynamic.checked], [true, true]);
+    assert.equal(loadSettings().dynamicRes, dynamicRes);
+  }
+});

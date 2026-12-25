@@ -1,0 +1,760 @@
+import { tr, zh, toggleLanguage } from './i18n.js';
+import { WEAPONS, ATTACHMENTS, SLOTS, PRIMARY_LIST, SECONDARY_LIST, computeStats, bodyTTK } from '../game/weapons/WeaponDefs.js';
+import { DIFFICULTY } from '../game/bots/Bot.js';
+import { MEDALS, medalSvg } from './HUD.js';
+import { runBenchmark } from '../render/Benchmark.js';
+import { settingsToSave, takeRetry, temporaryGraphics, useLowOnce } from '../core/GraphicsRetry.js';
+import { PRESET_UPSCALING } from '../render/Fsr.js';
+
+const h = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstChild; };
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+export const DEFAULT_SETTINGS = {
+  sensitivity: 3.2, adsSensMult: 1.0, invertY: false, fov: 100, viewmodelFov: 52, quality: 2, renderScale: 1,
+  volume: 0.8, fpsCounter: true, gpuSampling: false, dynamicRes: true, crosshairColor: '#ffffff', holdCrouch: false, toggleAds: false, reduceMotion: false,
+  botDifficulty: 'regular', botCount: 6, godMode: false,
+  qualityAuto: true, // perf: first boot picks Medium on weak GPUs (Renderer.autoQuality); false once the player picks
+  // Render: FSR 1 upscaling ('off' | 'quality' | 'balanced' | 'performance' | 'dynamic'), picked by GPU tier until the
+  // player chooses (upscalingAuto). sharpness drives RCAS (FSR on) or CAS (Off). Adaptive quality steps features
+  // down on slow machines while qualityAuto is still true (src/render/Adaptive.js); adaptiveLevel persists.
+  renderBudget: 'auto', scopeMode: 'fov', upscaling: 'off', upscalingAuto: true, sharpness: 0.8, adaptiveQuality: true, adaptiveLevel: 0,
+  loadout: { primary: 'm4', secondary: 'p226', attachments: {} },
+  career: { xp: 0, matches: 0, wins: 0, kills: 0, deaths: 0 },
+};
+
+export function loadSettings() {
+  try {
+    const retry = takeRetry();
+    const raw = retry ?? localStorage.getItem('ironline.settings');
+    if (raw) {
+      const s = JSON.parse(raw);
+      const merged = {
+        ...structuredClone(DEFAULT_SETTINGS), ...s,
+        loadout: { ...DEFAULT_SETTINGS.loadout, ...(s.loadout || {}) },
+        career: { ...DEFAULT_SETTINGS.career, ...(s.career || {}) },
+      };
+      // The game uses saved values before the settings sliders can constrain them.
+      for (const [key, min, max] of [
+        ['sensitivity', 0.2, 24], ['adsSensMult', 0.3, 4], ['fov', 70, 120], ['viewmodelFov', 40, 70], ['volume', 0, 1],
+        ['renderScale', 0.5, 1], ['sharpness', 0, 1], ['botCount', 1, 8],
+      ]) {
+        const value = merged[key];
+        merged[key] = Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : DEFAULT_SETTINGS[key];
+      }
+      merged.botCount = Math.round(merged.botCount);
+      merged.gpuSampling = merged.gpuSampling === true;
+      if (!['auto', 'lean', 'full'].includes(merged.renderBudget)) merged.renderBudget = 'auto';
+      if (merged.scopeMode !== 'pip') merged.scopeMode = 'fov';
+      if (merged.upscaling !== 'dynamic' && !PRESET_UPSCALING.includes(merged.upscaling)) {
+        merged.upscaling = DEFAULT_SETTINGS.upscaling;
+      }
+      if (typeof merged.botDifficulty !== 'string' || !Object.hasOwn(DIFFICULTY, merged.botDifficulty)) {
+        merged.botDifficulty = DEFAULT_SETTINGS.botDifficulty;
+      }
+      for (const key of ['invertY', 'toggleAds', 'holdCrouch']) {
+        if (typeof merged[key] !== 'boolean') merged[key] = DEFAULT_SETTINGS[key];
+      }
+      if (!PRIMARY_LIST.includes(merged.loadout.primary)) merged.loadout.primary = DEFAULT_SETTINGS.loadout.primary;
+      if (!SECONDARY_LIST.includes(merged.loadout.secondary)) merged.loadout.secondary = DEFAULT_SETTINGS.loadout.secondary;
+      // A missing map needs its own writable object. Individual slots can intentionally be null.
+      const attachments = s.loadout?.attachments;
+      if (!attachments || typeof attachments !== 'object' || Array.isArray(attachments)) merged.loadout.attachments = {};
+      return retry ? useLowOnce(merged) : merged;
+    }
+  } catch { /* ignore */ }
+  return structuredClone(DEFAULT_SETTINGS);
+}
+
+export function saveSettings(s) {
+  try { localStorage.setItem('ironline.settings', JSON.stringify(settingsToSave(s))); } catch { /* ignore */ }
+}
+
+// Career levels: each level needs a bit more XP than the last.
+export function levelInfo(xp) {
+  let lvl = 1, need = 1200, acc = 0;
+  while (xp >= acc + need && lvl < 99) { acc += need; lvl++; need = Math.round(need * 1.12); }
+  return { lvl, into: xp - acc, need, frac: (xp - acc) / need };
+}
+const RANKS = ['RECRUIT', 'PRIVATE', 'SPECIALIST', 'CORPORAL', 'SERGEANT', 'STAFF SGT', 'LIEUTENANT', 'CAPTAIN', 'MAJOR', 'COLONEL', 'COMMANDER'];
+const rankName = (lvl) => RANKS[Math.min(RANKS.length - 1, Math.floor((lvl - 1) / 3))];
+const QUALITY_NAMES = ['Low', 'Medium', 'High', 'Ultra'];
+
+const NAV = [
+  { act: 'tdm', label: 'Team Deathmatch', sub: 'Two squads · first to 50', play: true },
+  { act: 'control', label: 'Depot Control', sub: 'Hold the courtyard · 45s to win', play: true },
+  { act: 'ffa', label: 'Free For All', sub: 'Every operator for themselves', play: true },
+  { act: 'range', label: 'Shooting Range', sub: 'Moving targets · ∞ ammo', play: true },
+  { act: 'gunsmith', label: 'Gunsmith', sub: 'Loadout & attachments' },
+  { act: 'settings', label: 'Settings', sub: 'Mouse · video · audio · bots' },
+  { act: 'controls', label: 'Controls', sub: 'Keys & field notes' },
+  { act: 'credits', label: 'Credits', sub: 'Assets & licences' },
+];
+
+function budgetNote(mode) {
+  if (mode === 'lean') return tr('Limit output to 1600 × 900 and reduce decorative effects. Keeps gameplay feedback.');
+  if (mode === 'full') return tr('Use the selected quality without extra resolution or effect limits.');
+  return tr('Adjust output resolution and effects to the quality preset.');
+}
+
+function sidebarHtml() {
+  return `
+        <div class="logo"><div class="mark"><i></i><i></i><i></i></div><div class="word">IRONLINE<small>${tr('TACTICAL SHOOTER')}</small></div></div>
+        <div class="menu-head">
+          <div class="sub" id="menuSub" role="status"></div>
+          <button type="button" class="language" data-act="language" lang="${zh ? 'en' : 'zh-CN'}">${zh ? 'English' : '简体中文'}</button>
+        </div>
+        <nav>
+          <button class="btn resume primary" data-act="resume" style="display:none"><span class="lbl">${tr('Resume')}</span><span class="desc">${tr('Back to the fight')}</span></button>
+          <button class="btn inspect" data-act="inspect" style="display:none"><span class="idx"><kbd>I</kbd></span><span class="lbl">${tr('Inspect weapon')}</span><span class="desc"></span></button>
+          ${NAV.map((n, i) => `<button class="btn ${n.play ? 'play' : ''}" data-act="${n.act}" style="--i:${i}"><span class="idx">0${i + 1}</span><span class="lbl">${tr(n.label)}</span><span class="desc">${tr(n.sub)}</span></button>`).join('')}
+          <button class="btn leave" data-act="leave" style="display:none"><span class="lbl">${tr('Leave Match')}</span><span class="desc">${tr('Return to main menu')}</span></button>
+        </nav>
+        <div class="profile" id="menuProfile"></div>
+        <div class="foot"><span><kbd>ESC</kbd> ${tr('pause')}</span><span><kbd>T</kbd> ${tr('gunsmith while dead')}</span></div>
+  `;
+}
+
+/** All non-HUD screens: main menu, settings, controls, gunsmith, pause, end of match. */
+export class Menu {
+  constructor(game) {
+    this.game = game;
+    this.s = game.settings;
+    this.el = h(`<div class="menu" id="menu" tabindex="-1">
+      <div class="bgfx"></div>
+      <div class="side">
+        ${sidebarHtml()}
+      </div>
+      <div class="main" id="menuMain" tabindex="0" aria-label="${tr('Menu details')}"></div>
+    </div>`);
+    document.body.appendChild(this.el);
+    this.main = this.el.querySelector('#menuMain');
+    this.inspectButton = this.el.querySelector('[data-act=inspect]');
+    document.addEventListener('keydown', (e) => {
+      if (!this.isOpen || this.el.inert || this.paused || this.page !== 'home' || document.hidden ||
+          e.defaultPrevented || e.repeat || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const digit = /^(?:Digit|Numpad)([1-4])$/.exec(e.code);
+      if (!digit) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.el.querySelector(`[data-act="${NAV[Number(digit[1]) - 1].act}"]`).click();
+    });
+    this.el.addEventListener('keydown', (e) => {
+      if (e.code !== 'KeyI' || e.repeat || e.isComposing || e.defaultPrevented ||
+          e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const b = this.inspectButton;
+      if (!this.isOpen || !this.paused || document.hidden || b.disabled || b.closest('[hidden], [inert]') ||
+          !b.getClientRects().length || getComputedStyle(b).visibility !== 'visible' ||
+          e.target.isContentEditable || e.target.matches('input, textarea, select')) return;
+      e.preventDefault();
+      e.stopPropagation(); // Don't pass the same press to the newly locked game.
+      b.click();
+    });
+    this.el.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-act]');
+      if (!b) return;
+      // Some embedded browsers disable Web Audio. Keep the button functional.
+      try {
+        game.audio.init(); game.audio.resume();
+        game.audio.ui('click');
+      } catch (error) {
+        console.warn('Menu audio unavailable', error);
+      }
+      this.action(b.dataset.act);
+    });
+    this.el.addEventListener('pointerover', (e) => {
+      const b = e.target.closest('.btn, .wbtn, .att');
+      if (b && b !== this._hovered) { this._hovered = b; game.audio.ui('hover'); }
+    });
+    this.page = 'home';
+    this.renderPage();
+  }
+
+  open(paused = false, page = 'home') {
+    this.paused = paused;
+    this.page = page;
+    this.el.classList.add('on');
+    this.el.classList.toggle('paused', paused);
+    this.el.querySelector('[data-act=resume]').style.display = paused ? '' : 'none';
+    this._updateInspectButton();
+    this.el.querySelector('[data-act=leave]').style.display = paused ? '' : 'none';
+    this.el.querySelectorAll('.btn.play').forEach((b) => (b.style.display = paused ? 'none' : ''));
+    this.el.querySelector('#menuSub').textContent = paused ? `${tr('PAUSED')} · ${tr(this.game.mode.name)}` : tr('SELECT MODE · KEYS 1–4');
+    this.renderPage();
+    this._enter();
+  }
+
+  _updateInspectButton() {
+    const inspect = this.inspectButton;
+    const { currentWeapon: w, player, viewmodel, input, cook } = this.game;
+    const available = this.paused && player?.alive && w && !viewmodel?.holstering && cook == null;
+    inspect.style.display = available ? '' : 'none';
+    if (!available) return;
+    const stop = w.state === 'inspect' || input.inspectWeapon === w;
+    inspect.querySelector('.lbl').textContent = tr(stop ? 'End inspection' : 'Inspect weapon');
+    inspect.querySelector('.desc').textContent = tr('Resume') + ' · ' + w.stats.name;
+  }
+
+  _applyLoadoutChange(changed) {
+    const g = this.game;
+    g.audio.ui('click');
+    if (changed) saveSettings(this.s);
+    // The saved choice can differ from the live pair after a failed download.
+    else if (this._loadingSelection || g.hasCurrentLoadout()) return;
+    return this._loadSelection();
+  }
+
+  async _loadSelection() {
+    const request = this._loadingSelection = this.game.applyLoadoutChange();
+    try {
+      const applied = await request;
+      if (applied !== false && this.isOpen) this._updateInspectButton();
+    } finally {
+      if (this._loadingSelection === request) this._loadingSelection = null;
+    }
+  }
+
+  _enter() {
+    this.game.saveMenuCache?.();
+    // Both pause and the end-of-match menu are safe places to apply a late edit.
+    if (this._deferredSelection) {
+      this._deferredSelection = false;
+      this._loadSelection();
+    }
+    // Start Tab navigation at the first visible action, even after a mode button disappears.
+    this.el.querySelector('.side').scrollTop = 0;
+    this.el.focus({ preventScroll: true });
+    this.el.classList.remove('enter'); void this.el.offsetWidth; this.el.classList.add('enter');
+  }
+
+  close() {
+    this.el.classList.remove('on');
+    this.game.renderer.onResolutionChange = null;
+  }
+  get isOpen() { return this.el.classList.contains('on'); }
+
+  async play(act) {
+    const g = this.game;
+    if (this.el.inert) return;
+    this.el.inert = true;
+    g.paused = true;
+    const status = this.el.querySelector('#menuSub');
+    const button = this.el.querySelector(`[data-act="${act}"]`);
+    const resuming = act === 'resume' || act === 'inspect';
+    const controlled = () => g.input.freeLook || document.pointerLockElement === g.canvas;
+    let launch;
+    try {
+      status.textContent = tr('STARTING · ESC TO CANCEL');
+      button?.setAttribute?.('aria-busy', 'true');
+      // Request mouse control within the button gesture, before awaiting any assets.
+      if (!await g.input.lock({ allowFreeLook: !resuming || this.freeLookMatch })) {
+        status.textContent = tr(resuming ? 'MOUSE LOCK FAILED · CLICK AGAIN TO RETRY' : 'CANCELLED · SELECT MODE');
+        return;
+      }
+      if (!resuming) {
+        status.textContent = tr('PREPARING MATCH · ESC TO CANCEL');
+        launch = new AbortController();
+        const { signal } = launch;
+        const check = () => {
+          if (document.hidden || !controlled()) launch.abort();
+        };
+        if (g.input.freeLook) addEventListener('blur', check, { signal });
+        document.addEventListener('pointerlockchange', check, { signal });
+        document.addEventListener('visibilitychange', check, { signal });
+        g.canvas?.addEventListener?.('webglcontextlost', () => launch.abort(), { signal });
+        addEventListener('pagehide', () => launch.abort(), { signal });
+        addEventListener('keydown', e => { if (e.key === 'Escape' || e.code === 'Escape') launch.abort(); }, { signal });
+        check();
+        const pending = g.startMatch(act, signal);
+        // On short screens the player may have scrolled past the cancel hint.
+        if (pending) status.scrollIntoView?.({ block: 'nearest' });
+        await pending;
+      }
+      // Esc can release the mouse while the match is still loading.
+      if (!controlled()) { this.open(true); return; }
+      this.freeLookMatch = g.input.freeLook;
+      // Keep the current pair in play. The shared download can finish in
+      // the background, but must not replace a live or inspected model.
+      if (resuming && this._loadingSelection) {
+        g.cancelLoadoutChange();
+        this._deferredSelection = true;
+      }
+      if (act === 'inspect') g.requestInspect();
+      this.close();
+      g.paused = false;
+      g.perf?.timing?.watchFirstFrame?.();
+    } catch (error) {
+      if (controlled()) g.input.unlock();
+      if (error?.name === 'AbortError') status.textContent = tr('CANCELLED · SELECT MODE');
+      else if (error?.name === 'TimeoutError') status.textContent = tr('STILL LOADING · CLICK TO RETRY');
+      else {
+        status.textContent = tr('MATCH FAILED TO LOAD · TRY AGAIN');
+        console.error(error);
+      }
+    } finally {
+      launch?.abort();
+      button?.removeAttribute?.('aria-busy');
+      this.el.inert = false;
+      if (!g.started) g.saveMenuCache?.();
+      const retry = this.paused && act !== 'inspect' ? 'resume' : act;
+      if (this.isOpen) this.el.querySelector(`[data-act="${retry}"]`)?.focus();
+    }
+  }
+
+  action(act) {
+    const g = this.game;
+    if (NAV.some((entry) => entry.play && entry.act === act) || act === 'resume' || act === 'inspect') return this.play(act);
+    if (act === 'language') {
+      toggleLanguage();
+      this.el.querySelector('.side').innerHTML = sidebarHtml();
+      this.inspectButton = this.el.querySelector('[data-act=inspect]');
+      this.main.setAttribute('aria-label', tr('Menu details'));
+      g.hud?.refreshLanguage?.();
+      if (this.page === 'end') this.renderEnd();
+      else this.open(this.paused, this.page);
+      this.el.querySelector('[data-act=language]').focus({ preventScroll: true });
+      return;
+    }
+    if (act === 'leave') {
+      g.started = false; g.hud.show(false); g.match.abandon();
+      this.open(false);
+    } else if (['settings', 'controls', 'gunsmith', 'credits', 'home'].includes(act)) {
+      this.page = this.page === act && act !== 'home' ? 'home' : act;
+      this.renderPage();
+    }
+  }
+
+  renderPage() {
+    const m = this.main;
+    const pages = { settings: this.settingsHtml, gunsmith: this.gunsmithHtml, controls: this.controlsHtml, credits: this.creditsHtml, home: this.homeHtml };
+    m.innerHTML = (pages[this.page] || this.homeHtml).call(this);
+    m.scrollTop = 0;
+    m.dataset.page = this.page;
+    m.classList.remove('swap'); void m.offsetWidth; m.classList.add('swap');
+    this.el.querySelectorAll('nav .btn').forEach((b) => b.classList.toggle('sel', b.dataset.act === this.page));
+    this.renderProfile();
+    this.bindPage();
+  }
+
+  renderProfile() {
+    const c = this.s.career;
+    const L = levelInfo(c.xp);
+    this.el.querySelector('#menuProfile').innerHTML = `
+      <div class="lvl"><b>${L.lvl}</b><span>${tr('LVL')}</span></div>
+      <div class="pinfo"><div class="rank">${tr(rankName(L.lvl))}</div>
+        <div class="xpbar"><i style="transform:scaleX(${L.frac.toFixed(3)})"></i></div>
+        <div class="xptxt">${L.into.toLocaleString()} / ${L.need.toLocaleString()} ${zh ? `经验 · ${c.matches} 局 · 击败 ${c.kills} 人` : `XP · ${c.matches} matches · ${c.kills} kills`}</div></div>`;
+  }
+
+  // ---------------------------------------------------------------- pages
+  homeHtml() {
+    const range = this.paused && this.game.mode?.range;
+    const lo = this.s.loadout;
+    const wcard = (id, slotLabel) => {
+      const def = WEAPONS[id];
+      const { att } = computeStats(id, { ...def.defaults, ...lo.attachments[id] });
+      const list = SLOTS.filter((sl) => att[sl]).map((sl) => `<span>${esc(tr(ATTACHMENTS[att[sl]]?.name ?? ''))}</span>`).join('');
+      return `<div class="wcard" data-act="gunsmith"><div class="slotlbl">${tr(slotLabel)}</div><div class="wn">${esc(def.name)}</div><div class="wc">${esc(tr(def.cls))}</div><div class="atts">${list || `<span class="dim">${tr('No attachments')}</span>`}</div></div>`;
+    };
+    const d = DIFFICULTY[this.s.botDifficulty]?.label ?? '';
+    return `<div class="card hero"><h3>${tr('Loadout')}</h3><div class="loadout">${wcard(lo.primary, 'PRIMARY')}${wcard(lo.secondary, 'SECONDARY')}
+        <div class="wcard eq"><div class="slotlbl">${tr('LETHAL')}</div><div class="wn">${tr('Frag ×2')}</div><div class="wc">${zh ? '按住 G · 倒计时 3.2 秒' : 'Hold G to cook · 3.2s fuse'}</div>${range ? '' : `<div class="atts"><span>${tr('Killstreak · UAV at 4')}</span></div>`}</div></div></div>
+      <div class="card"><h3>${tr('Briefing')}</h3><div class="brief">
+        <div><b>${tr('Ironline Depot')}</b><span>${zh ? `按住 <kbd>M</kbd> 查看路线图。东侧货场可以走天桥，也可以从桥下穿过。` : `Hold <kbd>M</kbd> for the route map. In the east yard, cross the bridge or take the paths underneath.`}</span></div>
+        ${range
+          ? `<div><b>${tr('Shooting Range')}</b><span>${zh ? `命中得 50 分，靶心得 100 分，移动靶分数翻倍。按住 <kbd>Tab</kbd> 查看统计，按 <kbd>${esc(range.resetKey)}</kbd> 重新开始。` : `Hits score 50 points or 100 for a bullseye. Moving targets double the score. Hold <kbd>Tab</kbd> for stats or press <kbd>${esc(range.resetKey)}</kbd> to restart.`}</span></div>`
+          : `<div><b>${zh ? `电脑玩家 · ${esc(tr(d))}</b><span>团队模式为 ${this.s.botCount} 对 ${this.s.botCount}。电脑玩家会对声音作出反应，也会绕行和寻找掩护。` : `Bots · ${esc(d)}</b><span>Team modes are ${this.s.botCount}v${this.s.botCount}. Bots react to gunfire and footsteps, flank and take cover.`}</span></div>`}
+        <div><b>${tr('Movement')}</b><span>${zh ? `双击 <kbd>Shift</kbd> 加速冲刺。按 <kbd>C</kbd> 蹲下，冲刺时按可滑铲。按 <kbd>Z</kbd> 趴下，按 <kbd>Space</kbd> 翻越障碍。` : `Double-tap <kbd>Shift</kbd> to sprint faster. Press <kbd>C</kbd> to crouch or slide mid-sprint, <kbd>Z</kbd> to go prone and <kbd>Space</kbd> to vault a ledge.`}</span></div>
+      </div></div>`;
+  }
+
+  controlsHtml() {
+    const k = (key, label) => `<div class="krow"><span class="keys">${key.split(' ').map((x) => x === '/' ? (zh ? '或' : 'or') : `<kbd>${['Mouse', 'LMB', 'RMB'].includes(x) ? tr(x) : x}</kbd>`).join('')}</span><span>${tr(label)}</span></div>`;
+    return `<div class="card"><h3>${tr('Controls')}</h3><div class="kgrid">
+      <div>${k('W A S D', 'Move')}${k('Mouse', 'Look')}${k('LMB', 'Fire')}${k('RMB', 'Aim down sights')}
+      ${k('Shift', 'Sprint · double-tap tactical sprint · hold breath when scoped')}${k('Space', 'Jump · vault · mantle')}
+      ${k('C / Ctrl', 'Crouch · Slide while sprinting')}${k('Z', 'Go prone / get up')}${k('L-Alt', 'Walk quietly')}${k('Q E', 'Hold to lean left / right')}</div>
+      <div>${k('R', 'Reload (tactical keeps one chambered)')}${k('B', 'Fire mode')}${k('1 2', 'Primary / secondary (or wheel)')}
+      ${k('V', 'Melee · backstab kills')}${k('G', 'Frag grenade · hold to cook')}${k('I', 'Inspect weapon · tap again to lower')}${k('L', 'Toggle laser')}
+      ${k('M', 'Hold for the route map')}${k('Tab', 'Scoreboard or range stats')}
+      ${k('F', 'Restart shooting range')}${k('T', 'Gunsmith while dead')}${k('Esc', 'Pause')}</div>
+    </div></div>
+    <div class="card"><h3>${tr('Field notes')}</h3><div class="notes">
+      ${zh ? `<p>游戏会模拟弹道和飞行时间，场景中不同材质的掩体有不同的防护效果。</p>
+      <p>游戏中的战术换弹耗时较短。冲刺结束时，角色需要短暂恢复才能开火。</p>
+      <p>电脑玩家会对脚步声和枪声作出反应。连续击败 4 名对手且未阵亡，可获得无人机支援。</p>` : `<p>Bullets are simulated projectiles with travel time and drop. Wood, plaster and thin metal can be shot through; concrete and brick stop rounds.</p>
+      <p>Tactical reloads are faster and keep a round chambered. Sprinting lowers your weapon — there is a short sprint-to-fire delay.</p>
+      <p>Bots hear unsuppressed gunfire and footsteps; walk or crouch to stay quiet. Four kills without dying calls in a UAV.</p>`}
+    </div></div>`;
+  }
+
+  creditsHtml() {
+    const c = (what, who) => `<div class="cr"><b>${tr(what)}</b><span>${tr(who)}</span></div>`;
+    return `<div class="card"><h3>${tr('Credits')}</h3><div class="credits">
+      ${c('First-person guns', 'Sketchfab CC BY 4.0: Firewarden (M4A1), Hitansh_3DArtist (SCAR-L), Rotuma (MP5), Naudaff3D (M24), erhanmatur (AWM), Alexcanot (P226), egorbelous (M1911); ArmsMuseum (VSS, CC0); tris09 (870)')}
+      ${c('Optics', 'valterjherson1, Argentavisss, ense7en — CC BY 4.0')}
+      ${c('First-person arms & grip templates', 'DJMaesen, ccransh — CC BY 4.0')}
+      ${c('First-person rifle animations', 'Free FPS Template (Fab), used under its licence')}
+      ${c('Fallback weapons & FP data', 'Operation Steel Tide (MIT) · meshes CC0 by nisu, taradavies, Quaternius')}
+      ${c('Soldiers', '1799danly (tactical suit), BAMEN — CC BY 4.0')}
+      ${c('Bot motion capture', '100STYLE (Mason, Starke, Komura) — CC BY 4.0 · Quaternius UAL 1 & 2 — CC0')}
+      ${c('Gunshots & foley', 'The Free Firearm Sound Library — CC0')}
+      ${c('Impacts, footsteps, UI & explosion sounds', 'Kenney (Impact, Interface, Sci-Fi Sounds) — CC0')}
+      ${c('Textures, props, HDRI, decals', 'ambientCG & Poly Haven — CC0')}
+      ${c('Upscaling', 'AMD FidelityFX FSR 1 (EASU/RCAS) — MIT')}
+      ${c('Fonts', 'Rajdhani, Barlow Condensed — SIL OFL')}
+      ${c('Full list', 'See README.md › Credits & licences')}
+    </div></div>`;
+  }
+
+  settingsHtml() {
+    const s = this.s;
+    const range = (key, label, min, max, step, fmt = (v) => v) => `<label>${tr(label)}</label><div class="rng"><input type="range" data-set="${key}" aria-label="${tr(label)}" min="${min}" max="${max}" step="${step}" value="${s[key]}" style="--p:${((s[key] - min) / (max - min)) * 100}%"></div><span class="val" data-val="${key}">${fmt(s[key])}</span>`;
+    const check = (key, label, hint = '') => `<label>${tr(label)}</label><label class="tog"><input type="checkbox" data-set="${key}" aria-label="${tr(label)}" ${s[key] ? 'checked' : ''}><i></i>${hint && `<span>${tr(hint)}</span>`}</label><span></span>`;
+    const sel = (key, label, opts, value = s[key]) => `<label>${tr(label)}</label><div class="seg">${opts.map(([v, t]) => `<button class="${String(value) === String(v) ? 'on' : ''}" data-seg="${key}" data-v="${v}">${tr(t)}</button>`).join('')}</div><span></span>`;
+    return `<div class="card"><h3>${tr('Mouse')}</h3><div class="opts">
+      ${range('sensitivity', 'Sensitivity', 0.2, 24, 0.05)}${range('adsSensMult', 'ADS sens multiplier', 0.3, 4, 0.05)}
+      ${check('invertY', 'Invert Y')}${check('toggleAds', 'Toggle ADS')}${check('holdCrouch', 'Hold to crouch')}
+    </div></div>
+    <div class="card"><h3>${tr('Video')}</h3><div class="opts">
+      ${range('fov', 'World FOV (16:9 horizontal)', 70, 120, 1)}${range('viewmodelFov', 'Viewmodel FOV (vertical)', 40, 70, 1)}
+      ${sel('renderBudget', 'Rendering mode', [['auto', 'Auto'], ['lean', 'Lean'], ['full', 'Full']])}
+      <span class="budget-note" data-budget-note>${budgetNote(s.renderBudget)}</span>
+      ${sel('scopeMode', 'Scope rendering', [['fov', 'FOV zoom'], ['pip', 'Picture in picture']])}
+      <span class="budget-note">${tr('FOV zoom draws the world once. The 4×/8× view always uses FOV zoom.')}</span>
+      ${sel('quality', 'Quality', [['auto', 'Auto'], ...QUALITY_NAMES.map((name, i) => [i, name])], s.qualityAuto === false ? s.quality : 'auto')}
+      ${temporaryGraphics(s)
+        ? `<span style="grid-column:1/-1;color:var(--dim);font-size:14px">${tr('Temporary graphics. Quality and upscaling reset when you reload.')}</span>`
+        : `<span data-texture-notice hidden style="grid-column:1/-1;color:var(--dim);font-size:14px">${tr('Reload after the match to apply the new texture resolution.')}</span>`}
+      ${sel('upscaling', 'Upscaling (FSR 1)', [['off', 'Off'], ['quality', 'Quality'], ['balanced', 'Balanced'], ['performance', 'Performance'], ['dynamic', 'Dynamic']])}
+      ${range('sharpness', 'Sharpness', 0, 1, 0.05, (v) => Math.round(v * 100) + '%')}
+      <label>${tr('Render resolution')}</label><span class="val resinfo" data-resinfo>${this.resInfo()}</span><span></span>
+      ${range('renderScale', 'Render scale (FSR&nbsp;off&nbsp;only)', 0.5, 1, 0.05, (v) => Math.round(v * 100) + '%')}
+      ${check('fpsCounter', 'Show FPS')}${check('dynamicRes', 'Dynamic resolution', 'On for Dynamic')}${check('adaptiveQuality', 'Adaptive quality', 'Requires Auto')}${check('reduceMotion', 'Reduce camera motion')}
+      ${this.game.renderer?.gpuTimer?.available ? check('gpuSampling', 'Sample GPU time', 'Include in local reports') : ''}
+      <label>${tr('Graphics benchmark')}</label><div class="seg">${this.game.started
+        ? `<button data-bench disabled style="pointer-events:none">${tr('Available between matches')}</button>`
+        : `<button data-bench>${tr('Run graphics benchmark')}</button>`}</div><span></span>
+      <template id="timingControls">
+        <label id="timingLabel"></label>
+        <div class="seg matchTiming">
+          <button id="saveTiming" title="${tr('Save local frame timings as JSON')}" aria-describedby="timingLabel timingSummary timingPrivacy">${tr('Save report')}</button>
+          <span id="timingSummary" role="status"></span>
+        </div>
+        <span id="timingPrivacy" class="budget-note">${tr('Includes game asset paths and timings. Saved locally only.')}</span>
+      </template>
+      <label>${tr('Crosshair colour')}</label><div class="swatches">${['#ffffff', '#7dff6a', '#3fe0ff', '#ffd23f', '#ff4df0'].map((c) => `<button class="${s.crosshairColor === c ? 'on' : ''}" data-color="${c}" style="--c:${c}"></button>`).join('')}</div><span></span>
+    </div></div>
+    <div class="card"><h3>${tr('Audio')}</h3><div class="opts">${range('volume', 'Master volume', 0, 1, 0.01, (v) => Math.round(v * 100))}</div></div>
+    <div class="card"><h3>${tr('Match')}</h3><div class="opts">
+      ${sel('botDifficulty', 'Bot difficulty', Object.entries(DIFFICULTY).map(([k, d]) => [k, d.label]))}
+      ${range('botCount', 'Team size', 1, 8, 1)}
+      ${check('godMode', 'Practice: invulnerable')}
+    </div></div>`;
+  }
+
+  gunsmithHtml() {
+    const lo = this.s.loadout;
+    const cur = this.gsWeapon || lo.primary;
+    this.gsWeapon = cur;
+    const def = WEAPONS[cur];
+    // Older saves can request no optic even on a model with a fixed one.
+    const st = computeStats(cur, { ...def.defaults, ...lo.attachments[cur] });
+    const { att } = st;
+    const list = (ids, slotName) => ids.map((id) => {
+      const w = WEAPONS[id];
+      const eq = (slotName === 'primary' ? lo.primary : lo.secondary) === id;
+      return `<button class="wbtn ${id === cur ? 'sel' : ''} ${eq ? 'eq' : ''}" data-gs-weapon="${id}" data-gs-slot="${slotName}"><span class="wn">${esc(w.name)}</span><small>${esc(tr(w.cls))}</small>${eq ? `<em>${tr('EQUIPPED')}</em>` : ''}</button>`;
+    }).join('');
+    const slotsHtml = SLOTS.map((slot) => {
+      const opts = def.attachments.filter((a) => ATTACHMENTS[a].slot === slot);
+      if (!opts.length) return '';
+      return `<div class="slot"><h4>${tr(slot)}</h4>
+        ${slot === 'optic' && def.fixedOptic ? '' : `<button class="att ${!att[slot] ? 'sel' : ''}" data-gs-att="${slot}" data-gs-val="">${tr('None')}</button>`}
+        ${opts.map((a) => `<button class="att ${att[slot] === a ? 'sel' : ''}" data-gs-att="${slot}" data-gs-val="${a}">${esc(tr(ATTACHMENTS[a].name))}</button>`).join('')}
+      </div>`;
+    }).join('');
+    const base = computeStats(cur, {});
+    const bar = (label, v, b, max, invert = false, fmt = (x) => x) => {
+      const pct = Math.min(100, (v / max) * 100), bp = Math.min(100, (b / max) * 100);
+      const better = invert ? v < b : v > b;
+      const cls = Math.abs(v - b) < 1e-6 ? '' : better ? 'delta-up' : 'delta-down';
+      return `<span>${tr(label)}</span><div class="barbg"><i style="width:${Math.min(pct, bp)}%"></i>${cls ? `<i class="${cls}" style="left:${Math.min(pct, bp)}%;width:${Math.abs(pct - bp)}%"></i>` : ''}</div><span class="sv ${cls}">${fmt(v)}</span>`;
+    };
+    const burst = st.modes[0] === 'burst';
+    const seconds = (x) => x.toFixed(2) + 's';
+    const ttk = [8, 25, 50].map(distance => {
+      const { shots, ms } = bodyTTK(st, distance);
+      return `<div class="ttk-point"><span>${distance} m</span><span><b>${ms}</b>ms</span><span>${shots} ${zh ? '发' : shots === 1 ? 'shot' : 'shots'}</span></div>`;
+    }).join('');
+    return `<div class="gs">
+      <div class="card"><h3>${tr('Primary')}</h3><div class="wlist">${list(PRIMARY_LIST, 'primary')}</div>
+        <h3 style="margin-top:14px">${tr('Secondary')}</h3><div class="wlist">${list(SECONDARY_LIST, 'secondary')}</div></div>
+      <div class="card"><h3>${esc(def.name)} <span class="dim">· ${esc(tr(def.cls))}</span></h3><div class="slots">${slotsHtml}</div></div>
+      <div class="card"><h3>${tr('Performance')}</h3><div class="stats">
+        ${bar(st.pellets > 1 ? 'Per pellet' : 'Damage', st.damage[0], base.damage[0], 130, false, () => st.damage.join('→'))}
+        ${bar('Falloff', st.range[1], base.range[1], 160, false, () => st.range.map(Math.round).join('–') + 'm')}
+        ${bar(burst ? 'Burst rate' : 'Fire rate', burst ? st.burstRpm : st.rpm, burst ? base.burstRpm : base.rpm, 1100, false, (x) => x + ' rpm')}
+        ${bar('ADS time', st.ads, base.ads, 0.6, true, (x) => Math.round(x * 1000) + 'ms')}
+        ${bar('Recoil control', 2 - st.vRecoilMul, 2 - base.vRecoilMul, 1.4, false, (x) => Math.round(x * 100) + '%')}
+        ${bar('Mobility', st.mobility, base.mobility, 1.1, false, (x) => Math.round(x * 100) + '%')}
+        ${bar('Magazine', st.mag, base.mag, 100)}
+        ${bar(st.tube ? 'Per shell' : 'Tac reload', st.tacReload || st.shellReload, base.tacReload || base.shellReload, 6, true, seconds)}
+        ${st.tube ? '' : bar('Empty reload', st.emptyReload, base.emptyReload, 6, true, seconds)}
+        ${bar(st.pellets > 1 ? 'Pellet spread' : 'Hip spread', st.hipSpread, base.hipSpread, 7, true, (x) => x.toFixed(1) + '°')}
+        ${bar('ADS spread', st.adsSpread, base.adsSpread, st.pellets > 1 ? 7 : 1, true, (x) => x.toFixed(2) + '°')}
+      </div><div class="ttk">
+        <div class="ttk-label"><span>${zh ? '理论击败用时 · 躯干 · 100 生命值' : 'Ideal body TTK · 100 HP'} · ${tr(st.modes[0])}${st.pellets > 1 ? (zh ? ' · 全部命中' : ' · all pellets') : ''}</span>
+          ${st.modes.length > 1 ? `<span>${zh ? '其他模式' : 'Also'} ${st.modes.slice(1).map(tr).join(' / ')}</span>` : ''}${st.suppressed ? `<span class="sup">${tr('Suppressed')}</span>` : ''}</div>
+        ${ttk}
+      </div></div>
+    </div>`;
+  }
+
+  /** "1232×693 → 1600×900 (FSR Quality)" for the settings page (render owner). */
+  resInfo() {
+    const R = this.game.renderer, i = R?.internalSize, o = R?.outputSize;
+    if (!i || !o) return '';
+    const up = i.w !== o.w || i.h !== o.h;
+    const mode = { off: R.dynScale < 1 ? 'Dynamic resolution' : 'Upscaled', quality: 'FSR Quality', balanced: 'FSR Balanced', performance: 'FSR Performance', dynamic: 'FSR Dynamic' }[R.upscaling] || '';
+    const resolution = up ? `${i.w}×${i.h} → ${o.w}×${o.h} · ${tr(mode)}` : `${o.w}×${o.h} · ${R.upscaling === 'off' ? tr('FSR off') : tr(mode) + ' (100%)'}`;
+    if (R.budgetLimited) return resolution + ' · ' + tr('Output limited');
+    return R.softwareDprLimited ? resolution + ' · ' + tr('Software limit 1×') : resolution;
+  }
+
+  // The worker may finish reading a previous hang after Settings has opened.
+  // Update only the report row, keeping focus and edits on the current page.
+  refreshTiming() {
+    const timing = this.game.perf?.timing;
+    if (!timing?.frames && !timing?.lastHang) return;
+    const template = this.main.querySelector('#timingControls');
+    if (template) template.replaceWith(template.content);
+    const label = this.main.querySelector('#timingLabel');
+    if (!label) return;
+    const phase = { simulation: 'Simulation', worldPhysics: 'Physics', cameraAndEffects: 'Camera and effects',
+      render: 'Rendering', waitingForFrame: 'Waiting for frame', loadoutCompile: 'Preparing loadout',
+      shaderUniforms: 'Reading shader data', rosterSetup: 'Preparing match' }[timing.lastHang?.phase] || 'Game loop';
+    const response = timing.lastHang?.responseAfterMs;
+    label.textContent = tr(response ? 'Last stall' : timing.lastHang ? 'Unresponsive frame' : 'Match frame times');
+    const gap = zh ? (response ? `停顿 ${(response / 1000).toFixed(1)} 秒` : '停顿超过 5 秒') : response ? `${(response / 1000).toFixed(1)}s gap` : '5s+ gap';
+    const pace = timing.pacing?.();
+    const info = timing.lastHang ? tr(phase) + ' · ' + gap :
+      zh ? `平均 ${(timing.elapsed / timing.frames).toFixed(1)} ms · 峰值 ${timing.peak.toFixed(1)} ms` :
+      `${(timing.elapsed / timing.frames).toFixed(1)} ms avg · ${timing.peak.toFixed(1)} ms peak`;
+    this.main.querySelector('#timingSummary').textContent = info +
+      (pace?.p10Fps != null ? ` · ${pace.p10Fps} FPS P10 ${zh ? `（最近 ${pace.frames} 帧）` : `(last ${pace.frames})`}` : '');
+  }
+
+  bindPage() {
+    const m = this.main, s = this.s, g = this.game;
+    const autoTier = g.renderer?.gpuInfo?.tier ?? DEFAULT_SETTINGS.quality;
+    const refreshGraphics = () => {
+      const noteBudget = m.querySelector('[data-budget-note]');
+      if (noteBudget) noteBudget.textContent = budgetNote(s.renderBudget);
+      const scale = m.querySelector('[data-set="renderScale"]');
+      if (scale) scale.disabled = s.upscaling !== 'off';
+      const dynamic = m.querySelector('[data-set="dynamicRes"]');
+      if (dynamic) {
+        // Dynamic upscaling always scales. Keep the fixed-mode preference intact.
+        dynamic.disabled = s.upscaling === 'dynamic';
+        dynamic.checked = dynamic.disabled || s.dynamicRes !== false;
+      }
+      const auto = s.qualityAuto !== false;
+      const adaptive = m.querySelector('[data-set="adaptiveQuality"]');
+      if (!adaptive) return;
+      // Preserve the player's preference while a fixed preset disables adaptation.
+      adaptive.disabled = !auto;
+      adaptive.checked = auto && s.adaptiveQuality !== false;
+      m.querySelectorAll('[data-seg="quality"]').forEach((button) => {
+        if (button.dataset.v === 'auto') button.textContent = `${tr('Auto')} (${tr(QUALITY_NAMES[auto ? s.quality : autoTier])})`;
+        button.setAttribute('aria-pressed', button.classList.contains('on'));
+      });
+      const note = m.querySelector('[data-texture-notice]');
+      if (!note || !g.assets) return;
+      const scenery = s.quality === 0 ? 512 : auto && s.quality === 1 ? 1024 : undefined;
+      note.hidden = g.assets.textureBudget?.scenery === scenery;
+    };
+    refreshGraphics();
+    const refreshRes = () => {
+      const el = m.querySelector('[data-resinfo]');
+      if (!el) return;
+      const text = this.resInfo();
+      if (el.textContent !== text) el.textContent = text;
+    };
+    if (g.renderer) g.renderer.onResolutionChange = this.page === 'settings' ? refreshRes : null;
+    m.querySelectorAll('input[data-set]').forEach((el) => {
+      const key = el.dataset.set;
+      el.addEventListener('input', () => {
+        let v = el.type === 'checkbox' ? el.checked : el.type === 'range' ? parseFloat(el.value) : el.value;
+        s[key] = v;
+        if (el.type === 'range') el.style.setProperty('--p', `${((v - el.min) / (el.max - el.min)) * 100}%`);
+        const lbl = m.querySelector(`[data-val="${key}"]`);
+        if (lbl) lbl.textContent = key === 'volume' ? Math.round(v * 100) : key === 'renderScale' || key === 'sharpness' ? Math.round(v * 100) + '%' : v;
+        if (key === 'volume') g.audio.setVolume(v);
+        if (key === 'adaptiveQuality' && !v) s.adaptiveLevel = 0;
+        if (['renderScale', 'sharpness', 'dynamicRes', 'adaptiveQuality'].includes(key)) { g.renderer.applySettings(); refreshRes(); }
+        if (el.type === 'checkbox') g.audio.ui('click');
+        saveSettings(s);
+      });
+    });
+    m.querySelectorAll('[data-seg]').forEach((el) => el.addEventListener('click', () => {
+      const key = el.dataset.seg;
+      if (key === 'scopeMode' && s.scopeMode === el.dataset.v) return;
+      if (key === 'quality') {
+        if (el.classList.contains('on')) return;
+        s.qualityAuto = el.dataset.v === 'auto';
+        s.quality = s.qualityAuto ? autoTier : Number(el.dataset.v);
+        s.adaptiveLevel = 0;
+        g.adaptive?.reset();
+        if (s.upscalingAuto !== false) s.upscaling = PRESET_UPSCALING[s.quality];
+      } else {
+        s[key] = el.dataset.v;
+        if (key === 'scopeMode') g.applyScopeMode();
+        if (key === 'upscaling') s.upscalingAuto = false;
+        if (key === 'renderBudget') {
+          s.adaptiveLevel = 0;
+          g.adaptive?.reset();
+          g.renderer.dynScale = 1;
+          g.renderer.resetFrameTiming?.();
+        }
+      }
+      el.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === el));
+      if (key === 'quality' || key === 'upscaling' || key === 'renderBudget') {
+        refreshGraphics();
+        g.renderer.applySettings();
+        m.querySelectorAll('[data-seg="upscaling"]').forEach((b) => b.classList.toggle('on', b.dataset.v === s.upscaling));
+        refreshRes();
+      }
+      g.audio.ui('click');
+      saveSettings(s);
+    }));
+    m.querySelector('[data-bench]')?.addEventListener('click', () => {
+      if (g.started) return;
+      g.audio.ui('click');
+      runBenchmark(g);
+    });
+    m.querySelector('#timingControls')?.content.querySelector('#saveTiming').addEventListener('click', () => {
+      const data = JSON.stringify(g.perf.timing.report(), null, 2);
+      const file = new Blob([data], { type: 'application/json' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(file);
+      link.download = 'ironline-match-timings.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    });
+    this.refreshTiming();
+    m.querySelectorAll('[data-color]').forEach((el) => el.addEventListener('click', () => {
+      s.crosshairColor = el.dataset.color;
+      el.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === el));
+      g.audio.ui('click'); saveSettings(s);
+    }));
+    m.querySelectorAll('[data-gs-weapon]').forEach((el) => el.addEventListener('click', () => {
+      const id = el.dataset.gsWeapon, slot = el.dataset.gsSlot;
+      const changed = s.loadout[slot] !== id;
+      const browsing = this.gsWeapon !== id;
+      if (changed) s.loadout[slot] = id;
+      this.gsWeapon = id;
+      this._applyLoadoutChange(changed);
+      if (changed || browsing) this._rerender(`[data-gs-weapon="${id}"]`);
+    }));
+    m.querySelectorAll('[data-gs-att]').forEach((el) => el.addEventListener('click', () => {
+      const cur = this.gsWeapon;
+      const att = { ...(WEAPONS[cur].defaults || {}), ...(s.loadout.attachments[cur] || {}) };
+      const slot = el.dataset.gsAtt, val = el.dataset.gsVal;
+      if ((att[slot] ?? '') === val) return this._applyLoadoutChange(false);
+      if (val) att[slot] = val; else delete att[slot];
+      // Store explicit nulls so removing a default attachment sticks.
+      const store = { ...att };
+      for (const sl of SLOTS) if (!(sl in store)) store[sl] = null;
+      s.loadout.attachments[cur] = store;
+      this._applyLoadoutChange(true);
+      this._rerender(`[data-gs-att="${slot}"][data-gs-val="${val}"]`);
+    }));
+  }
+
+  // A selection rebuilds the buttons. Keep the active option and scroll position.
+  _rerender(selector) {
+    const st = this.main.scrollTop;
+    this.main.innerHTML = this.gunsmithHtml();
+    this.main.scrollTop = st;
+    this.main.querySelector(selector)?.focus({ preventScroll: true });
+    this.bindPage();
+  }
+
+  // ---------------------------------------------------------------- end of match
+  showEnd(result) {
+    const g = this.game, p = g.player, c = this.s.career;
+    g.hud.scoreboard(false);
+    g.hud.show(false);
+    const before = levelInfo(c.xp);
+    const winBonus = result === 'VICTORY' ? 500 : result === 'DRAW' ? 250 : 100;
+    const xpGain = Math.round(p.stats.score + winBonus);
+    c.xp += xpGain; c.matches++; if (result === 'VICTORY') c.wins++;
+    c.kills += p.stats.kills; c.deaths += p.stats.deaths;
+    saveSettings(this.s);
+    // Only award XP on match completion, including when the results change language.
+    this.endData = { result, before, after: levelInfo(c.xp), xpGain, winBonus };
+    this.renderEnd();
+  }
+
+  renderEnd() {
+    const { result, before, after, xpGain, winBonus } = this.endData;
+    const g = this.game, p = g.player, ms = g.matchStats;
+    const sorted = [...g.actors].sort((a, b) => b.stats.score - a.stats.score);
+    const place = sorted.indexOf(p) + 1;
+    const acc = ms.shots ? Math.round((ms.hits / ms.shots) * 100) : 0;
+    const kd = (p.stats.kills / Math.max(1, p.stats.deaths)).toFixed(2);
+    const medals = Object.entries(ms.medals).sort((a, b) => (MEDALS[b[0]]?.tier ?? 0) - (MEDALS[a[0]]?.tier ?? 0));
+    const resCls = result === 'VICTORY' ? 'win' : result === 'DRAW' ? 'draw' : 'loss';
+    const stat = (lbl, val, i) => `<div class="st" style="--i:${i}"><b>${val}</b><span>${tr(lbl)}</span></div>`;
+    const teamRows = (list) => list.map((a, i) => `<tr class="${a === p ? 'me' : ''}"><td class="rk">${i + 1}</td><td>${esc(a === p ? tr(a.name) : a.name)}</td><td class="n">${a.stats.score}</td><td class="n">${a.stats.kills}</td><td class="n">${a.stats.deaths}</td><td class="n">${a.stats.assists}</td></tr>`).join('');
+    const thead = `<tr><th></th><th>${tr('OPERATOR')}</th><th class="n">${tr('SCORE')}</th><th class="n">${tr('K')}</th><th class="n">${tr('D')}</th><th class="n">${tr('A')}</th></tr>`;
+    const boards = g.mode.teams
+      ? `<div class="eboards"><div class="ta"><h4><span>${tr('FRIENDLY')}</span><b>${g.mode.score[p.team]}</b></h4><table>${thead}${teamRows(sorted.filter((a) => a.team === p.team))}</table></div><div class="tb"><h4><span>${tr('ENEMY')}</span><b>${g.mode.score[1 - p.team]}</b></h4><table>${thead}${teamRows(sorted.filter((a) => a.team !== p.team))}</table></div></div>`
+      : `<div class="eboards one"><div><table>${thead}${teamRows(sorted)}</table></div></div>`;
+    this.main.innerHTML = `<div class="endscreen ${resCls}">
+      <div class="result"><div class="rtxt">${tr(result)}</div><div class="rsub">${esc(tr(g.mode.name))} · ${g.mode.teams ? `${g.mode.score[p.team]} — ${g.mode.score[1 - p.team]}` : zh ? `第 ${place} 名，共 ${sorted.length} 人` : `PLACED #${place} OF ${sorted.length}`}</div></div>
+      <div class="card"><h3>${tr('Your match')}</h3><div class="estats">
+        ${stat('SCORE', p.stats.score, 0)}${stat('KILLS', p.stats.kills, 1)}${stat('DEATHS', p.stats.deaths, 2)}${stat('K/D', kd, 3)}
+        ${stat('ACCURACY', acc + '%', 4)}${stat('HEADSHOTS', ms.headshots, 5)}${stat('BEST STREAK', ms.bestStreak, 6)}${stat('ASSISTS', p.stats.assists, 7)}
+      </div>
+      ${medals.length ? `<div class="emedals">${medals.map(([k, n], i) => `<div class="em" style="--i:${i}">${medalSvg(k, 52)}<span>${tr(MEDALS[k].title)}</span>${n > 1 ? `<b>×${n}</b>` : ''}</div>`).join('')}</div>` : `<div class="emedals none">${tr('No medals this time — chain kills, land headshots and break streaks to earn them.')}</div>`}
+      <div class="exp"><div class="xl"><b class="lv">${before.lvl}</b><span>${tr('LVL')}</span></div><div class="xb"><div class="xpbar big"><i class="prev" style="transform:scaleX(${before.frac.toFixed(3)})"></i><i class="gain"></i></div>
+        <div class="xptxt"><span>+${xpGain.toLocaleString()} ${zh ? '经验' : 'XP'}</span><span class="dim">${zh ? '本局得分' : 'MATCH'} ${p.stats.score} · ${tr(result === 'VICTORY' ? 'WIN' : result === 'DRAW' ? 'DRAW' : 'COMPLETION')} +${winBonus}</span></div></div></div>
+      </div>
+      <div class="card"><h3>${tr('Scoreboard')}</h3>${boards}</div>
+    </div>`;
+    this.page = 'end';
+    this.paused = false;
+    this.main.dataset.page = 'end';
+    this.main.scrollTop = 0;
+    this.el.classList.add('on');
+    this.el.classList.remove('paused');
+    this.el.querySelector('[data-act=resume]').style.display = 'none';
+    this.el.querySelector('[data-act=inspect]').style.display = 'none';
+    this.el.querySelector('[data-act=leave]').style.display = 'none';
+    this.el.querySelectorAll('.btn.play').forEach((b) => (b.style.display = ''));
+    this.el.querySelectorAll('nav .btn').forEach((b) => b.classList.remove('sel'));
+    this.el.querySelector('#menuSub').textContent = tr('MATCH COMPLETE · PLAY AGAIN');
+    this._enter();
+    this.main.classList.remove('swap'); void this.main.offsetWidth; this.main.classList.add('swap');
+    this.renderProfile();
+    // Animate XP bar: fill from previous to new (wrapping on level up).
+    const gain = this.main.querySelector('.xpbar .gain'), lvEl = this.main.querySelector('.exp .lv');
+    const startF = before.frac, levels = after.lvl - before.lvl;
+    gain.style.left = `${startF * 100}%`;
+    setTimeout(() => {
+      if (!gain.isConnected) return;
+      if (levels === 0) { gain.style.width = `${(after.frac - startF) * 100}%`; return; }
+      gain.style.width = `${(1 - startF) * 100}%`;
+      setTimeout(() => {
+        if (!gain.isConnected) return;
+        lvEl.textContent = after.lvl; lvEl.parentElement.classList.add('up');
+        this.game.audio.ui('streak');
+        gain.style.transition = 'none'; gain.style.left = '0'; gain.style.width = '0';
+        this.main.querySelector('.xpbar .prev').style.transform = 'scaleX(0)';
+        void gain.offsetWidth; gain.style.transition = '';
+        gain.style.width = `${after.frac * 100}%`;
+      }, 1000);
+    }, 900);
+  }
+}
