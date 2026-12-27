@@ -38,11 +38,13 @@ import { Match } from './Match.js';
 import { HUD } from '../ui/HUD.js';
 import { DEG, clamp, rand } from '../core/MathUtil.js';
 import { AimRecoil } from './weapons/Recoil.js';
+import { triggerHaptic } from '../core/Native.js';
 
 const SAMPLE_SETS = ['m4a1', 'ak74', 'scarl', 'mp5a5', 'vss', 'awm', 'm24', 'p226', 'm1911', 'shotgun'];
 const SLOT_ACTIONS = ['slot1', 'slot2'];
 const SLOT_AND_RELOAD = [...SLOT_ACTIONS, 'reload'];
 const STATIC_MENU_PAGES = new Set(['settings', 'controls', 'gunsmith', 'credits']);
+const _aimTarget = new THREE.Vector3();
 
 export class Game {
   static RESPAWN_MIN = 1.6;
@@ -89,9 +91,16 @@ export class Game {
     // Reserve the last portion of the bar for CPU work and shader preparation.
     // The asset count grows while the manifest loads, so keep its progress monotonic.
     let shown = 0;
-    this.assets.onProgress = (fraction, label) => {
-      shown = Math.max(shown, 0.9 * fraction);
+    // Monotonic real progress: assets/models (with per-file labels), level build, character prep,
+    // then live shader program counts from bootCompile and the first-frame warmup.
+    const report = (p, label) => {
+      if (!(p > shown)) return;
+      shown = p;
       onProgress?.(shown, label);
+    };
+    this.assets.onProgress = (fraction, label) => {
+      const p = 0.66 * Math.min(1, Math.max(0, fraction));
+      if (p > shown) { shown = p; onProgress?.(shown, label); }
     };
 
     this.materials = new Materials(this.assets);
@@ -115,7 +124,7 @@ export class Game {
     const [hdr] = await visuals;
     this.assets.onProgress = null;
     this.perf.mark('assets loaded');
-    onProgress?.(0.92, 'Building level');
+    report(0.68, 'Building level');
     await new Promise((r) => setTimeout(r, 0));
     this.level.build();
     this.level.placeProps();
@@ -129,15 +138,18 @@ export class Game {
     this.renderer.viewScene.environment = this.renderer.scene.environment;
     this.renderer.viewScene.environmentIntensity = 0.9;
     this.perf.tag(this.renderer.scene, 'level'); this.perf.mark('level built');
+    report(0.71, 'Building level');
     // Living war-zone ambience (fires/wrecks add colliders + nav proxies, so build before the navmesh).
     this.ambience = new Ambience(this);
     await this.ambience.init();
     this.perf.tag(this.renderer.scene, 'ambience'); this.perf.mark('ambience');
+    report(0.74, 'Building level');
 
-    onProgress?.(0.95, 'Preparing routes');
+    report(0.75, 'Preparing routes');
     await new Promise((r) => setTimeout(r, 0));
     this.nav = await Navigation.create(this.level);
     this.perf.mark('navmesh');
+    report(0.77, 'Preparing routes');
 
     this.effects = new Effects(this);
     this.ballistics = new Ballistics(this);
@@ -168,21 +180,22 @@ export class Game {
     // The player clips a clone of the team materials. Install the indoor
     // shading first so spawning a teammate cannot invalidate that program.
     for (const m of Object.values(this.charTemplate.materials.friendly)) this.materials.applyIndoor(m);
-    onProgress?.(0.97, 'Preparing characters');
+    report(0.79, 'Preparing characters');
     await new Promise(resolve => setTimeout(resolve, 0));
     this.viewmodel.prepareBody();
+    report(0.83, 'Preparing characters');
     // Overlap roster downloads with the shader jobs. Solo practice and
     // the main menu never wait for unused models or a full roster.
     this._prepareRigs();
     // Let the software lighting convolution drain without blocking on a
     // subsequent extension query in the world shader compiler.
     if (this.renderer.gpuInfo?.software) await waitForUploads(this.renderer.renderer.getContext());
-    onProgress?.(0.99, 'Compiling shaders');
+    report(0.84, 'Compiling shaders');
     await new Promise((r) => setTimeout(r, 0));
-    if (!await this._compileScenes()) return false;
+    if (!await this._compileScenes(p => report(0.84 + 0.11 * p, 'Compiling shaders'))) return false;
     this.perf.mark('shaders compiled');
-    onProgress?.(0.995, 'Preparing first frame');
-    await prepareFrame(this, Bot.modelKeys);
+    report(0.95, 'Preparing first frame');
+    await prepareFrame(this, Bot.modelKeys, p => report(0.95 + 0.045 * p, 'Preparing first frame'));
     this.perf.mark('first frame ready');
     onProgress?.(1, 'Ready');
   }
@@ -193,7 +206,7 @@ export class Game {
     lodCacheSave(allowed, this.perf?.timing?.assets);
   }
 
-  async _compileScenes() {
+  async _compileScenes(onProgress) {
     const R = this.renderer, rr = R.renderer;
     if (this.recovery?.blocked || rr.getContext().isContextLost?.()) return false;
     const target = rr.getRenderTarget(), face = rr.getActiveCubeFace(), mip = rr.getActiveMipmapLevel();
@@ -221,13 +234,16 @@ export class Game {
         rr.compile(R.scene, R.camera);
         warmView();
         R.compileGodRays();
-      }, current)) return false;
+      }, current, p => onProgress?.(0.72 * p))) return false;
       // In deep shade the view pass skips its shadow map. That changes the
       // program keys. Wait for the sunlit programs before reusing materials.
       if (vmSun.castShadow) {
         vmSun.castShadow = false;
-        return await bootCompile(rr, warmView, current);
+        const ok = await bootCompile(rr, warmView, current, p => onProgress?.(0.72 + 0.28 * p));
+        if (ok) onProgress?.(1);
+        return ok;
       }
+      onProgress?.(1);
       return true;
     } finally {
       vmSun.castShadow = shadows;
@@ -434,6 +450,7 @@ export class Game {
     };
     const fam = () => (w.stats.pistol ? 'pistol' : w.stats.pose === 'ak74' ? 'ak' : 'rifle');
     w.on('reloadStart', (type) => {
+      triggerHaptic('reload', this.settings);
       if (type === 'shell') return;
       const f = fam();
       const dur = type === 'empty' ? w.stats.emptyReload : w.stats.tacReload;
@@ -443,7 +460,7 @@ export class Game {
       a.click('cloth', null, 0.5);
       this.alertBots(this.player, 10, 'handling');
     });
-    w.on('shellIn', () => { a.play('shotgun_shell', { volume: 0.6 }); this.viewmodel.shellInsert(); });
+    w.on('shellIn', () => { a.play('shotgun_shell', { volume: 0.6 }); this.viewmodel.shellInsert(); triggerHaptic('reload', this.settings); });
     w.on('pump', () => { cue('shotgun_pump', 0.7, 0.08); this._ejectShell(true, 0.18); });
     w.on('bolt', () => { cue('bolt_back', 0.6, 0.1); cue('bolt_fwd', 0.6, w.stats.boltTime * 0.5); this._ejectShell(false, w.stats.boltTime * 0.35); });
     w.on('dry', () => a.play(w.stats.pistol ? 'pistol_dry' : 'rifle_dry', { volume: 0.6 }));
@@ -686,7 +703,11 @@ export class Game {
         // Kill punch: tiny upward camera nudge + shake, enough to feel it without losing aim.
         this.fpcam.addKick(-0.006, 0, (Math.random() - 0.5) * 0.012);
         this.fpcam.addTrauma(0.07);
-      } else if (!sameFrame) this.audio.ui(info.headshot ? 'headshot' : 'hit');
+        triggerHaptic('kill', this.settings);
+      } else {
+        if (!sameFrame) this.audio.ui(info.headshot ? 'headshot' : 'hit');
+        if (!sameFrame) triggerHaptic('hit', this.settings);
+      }
     }
     if (this.audio.has('imp_flesh') && info.point && info.point.distanceTo(this.player.position) < 30) this.audio.play('imp_flesh', { pos: info.point, volume: 0.35 });
     // Blood decal on wall behind.
@@ -704,6 +725,7 @@ export class Game {
     const src = info.origin || attacker?.position;
     if (src && attacker !== this.player) this.hud.damageFrom(src, amount);
     this.audio.ui('hurt');
+    triggerHaptic(amount >= 25 ? 'damage' : 'medium', this.settings);
   }
 
   onSuppressed(amt) {
@@ -793,6 +815,7 @@ export class Game {
     this.audio.explosion(pos);
     const pd = pos.distanceTo(this.player.position);
     const near = clamp(1 - pd / 25, 0, 1);
+    if (near > 0.02) triggerHaptic(near > 0.35 ? 'grenade' : 'heavy', this.settings);
     this.fpcam.addTrauma(near * 0.9);
     this.fpcam.dip.impulse(-near * 2.5);
     if (this.player.alive) {
@@ -852,6 +875,7 @@ export class Game {
   _playerFire(shot) {
     const w = this.currentWeapon, s = w.stats, p = this.player;
     this.matchStats.shots++;
+    triggerHaptic('shot', this.settings);
     const cam = this.renderer.camera;
     const origin = this._actionOrigin();
     // Bullets follow the true aim (player yaw/pitch), never the visual layers on the camera (kick spring,
@@ -969,6 +993,50 @@ export class Game {
     });
   }
 
+  // Optional touch aim assist: gently draws the aim toward the closest enemy
+  // inside a narrow cone while the touch ADS latch is held, with a clear line
+  // of sight. Low is subtle; Med is faster and slightly wider. Off/desktop skip.
+  _applyTouchAimAssist(dt) {
+    const s = this.settings, inp = this.input, p = this.player, w = this.currentWeapon;
+    const mode = s.touchAimAssist;
+    if (!inp?.touchMode || !(dt > 0) || (mode !== 'low' && mode !== 'med')) return;
+    if (!p?.alive || !w || p.mantle || this.viewmodel?.holstering || w.state === 'reload') return;
+    if (!inp.is('aim')) return;
+    const cone = (mode === 'med' ? 3.2 : 1.8) * DEG;
+    const origin = p.eyePosition;
+    if (!origin) return;
+    let best = null, bestScore = Infinity;
+    for (const b of this.bots ?? []) {
+      if (!b.alive) continue;
+      if (this.mode.teams && b.team === p.team) continue;
+      const dx = b.position.x - origin.x, dz = b.position.z - origin.z;
+      const dy = b.position.y + 1.1 - origin.y;
+      const flat = Math.hypot(dx, dz);
+      if (flat < 1.5 || flat > 55) continue;
+      let dyaw = Math.atan2(-dx, -dz) - p.yaw;
+      dyaw = Math.atan2(Math.sin(dyaw), Math.cos(dyaw));
+      const dpitch = Math.atan2(dy, flat) - p.pitch;
+      if (Math.abs(dyaw) > cone || Math.abs(dpitch) > cone) continue;
+      const score = dyaw * dyaw + dpitch * dpitch;
+      if (score < bestScore) { bestScore = score; best = b; }
+    }
+    if (!best) return;
+    const target = _aimTarget.set(best.position.x, best.position.y + 1.1, best.position.z);
+    if (this.physics?.lineOfSight && !this.physics.lineOfSight(origin, target)) return;
+    const dx = target.x - origin.x, dz = target.z - origin.z, dy = target.y - origin.y;
+    const flat = Math.hypot(dx, dz);
+    let dyaw = Math.atan2(-dx, -dz) - p.yaw;
+    dyaw = Math.atan2(Math.sin(dyaw), Math.cos(dyaw));
+    const dpitch = Math.atan2(dy, flat) - p.pitch;
+    const ads = 0.65 + 0.35 * clamp(w.adsT ?? 0, 0, 1);
+    const speed = (mode === 'med' ? 0.55 : 0.32) * ads; // radians per second
+    const gap = Math.hypot(dyaw, dpitch);
+    if (gap < 1e-5) return;
+    const step = Math.min(1, speed * dt / gap);
+    p.yaw += dyaw * step;
+    p.pitch = clamp(p.pitch + dpitch * step, -89 * DEG, 89 * DEG);
+  }
+
   // ------------------------------------------------------------------ main loop
   update(dt) {
     if (!(dt > 0)) dt = 0; // never step backwards (slow first frame / clock skew)
@@ -1053,10 +1121,12 @@ export class Game {
         p.look(m.x, s.invertY ? -m.y : m.y, sens);
         // Player pulling against recoil reduces the part that would settle back by itself.
         this.aimRecoil.look(p.pitch - pitchBefore, p.yaw - yawBefore);
+        // Optional touch aim assist (off by default on desktop; only runs in touch mode).
+        this._applyTouchAimAssist(dt);
 
         // Sniper scope sway + hold breath.
         if (w.stats.overlay && w.adsT > OVERLAY_START) {
-          const holding = inp.is('sprint');
+          const holding = inp.is('breath') || (!inp.touchMode && inp.is('sprint'));
           if (holding && this.breath > 0) this.breath = Math.max(0, this.breath - dt / 5);
           else this.breath = Math.min(1, this.breath + dt / 4);
           const amp = (holding && this.breath > 0 ? 0.08 : 1) * 0.22 * DEG * (w.stats.sway ?? 1) * (p.crouching ? 0.6 : 1);
@@ -1065,7 +1135,8 @@ export class Game {
         }
 
         if (inp.justPressed('inspect')) this.requestInspect();
-        if (!s.toggleAds) this._adsToggle = false;
+        // Desktop toggle-ADS stays keyboard/mouse only. Touch drives aim from the latched virtual action.
+        if (inp.touchMode || !s.toggleAds) this._adsToggle = false;
         else if (inp.justPressed('aim')) this._adsToggle = !this._adsToggle;
         // A reversal finishes in the view update. Consume its last tap on the
         // first free frame, unless a new action has superseded it.
@@ -1078,11 +1149,16 @@ export class Game {
         const pressed = clicked || pending === 'fire', firing = inp.is('fire');
         if (w.state !== 'idle' || p.mantle || w.ammo <= 0 || !w.sprintLock) inp.sprintTap = false;
         else if (pressed) inp.sprintTap = true;
-        // Movement command.
+        // Movement command. Touch uses the analog stick axes; keyboard keeps the same +/-1 mapping.
+        const move = inp.moveAxes ? inp.moveAxes() : {
+          x: (inp.is('right') ? 1 : 0) - (inp.is('left') ? 1 : 0),
+          y: (inp.is('forward') ? 1 : 0) - (inp.is('back') ? 1 : 0),
+        };
+        const aim = inp.touchMode ? inp.is('aim') : (s.toggleAds ? this._adsToggle : inp.is('aim'));
         const cmd = {
-          taps: inp.movementTaps?.(),
-          moveX: (inp.is('right') ? 1 : 0) - (inp.is('left') ? 1 : 0),
-          moveY: (inp.is('forward') ? 1 : 0) - (inp.is('back') ? 1 : 0),
+          taps: inp.touchMode ? null : inp.movementTaps?.(),
+          moveX: move.x,
+          moveY: move.y,
           sprint: inp.is('sprint') && !pressed && !firing && !inp.sprintTap && !(w.stats.overlay && w.adsT > 0.5),
           sprintPressed: inp.justPressed('sprint'),
           sprintDoubleTap: inp.sprintDoubleTap,
@@ -1091,8 +1167,8 @@ export class Game {
           pronePressed: inp.justPressed('prone'),
           jumpPressed: inp.justPressed('jump'),
           jumpHeld: inp.is('jump'),
-          aim: s.toggleAds ? this._adsToggle : inp.is('aim'),
-          walk: inp.down.has('AltLeft'),
+          aim,
+          walk: !inp.touchMode && inp.down.has('AltLeft'),
           leanLeft: inp.is('leanLeft'),
           leanRight: inp.is('leanRight'),
         };
@@ -1161,7 +1237,8 @@ export class Game {
             this.hud.prompt(`<span class="cook ${left < 1.2 ? 'hot' : ''}"><i style="--p:${((left / Game.FUSE) * 100).toFixed(0)}%"></i>${tr('COOKING')} ${left.toFixed(1)}s</span>`);
           }
         }
-        if (inp.pressed.has('Mouse1') && w.stats.variable) w.toggleZoom();
+        if (inp.justPressed('zoom') && w.stats.variable) w.toggleZoom();
+        else if (!inp.touchMode && inp.pressed.has('Mouse1') && w.stats.variable) w.toggleZoom();
         const releaseTap = inp.sprintTap && w.sprintLock <= dt;
         if (releaseTap || p.mantle || w.state !== 'idle') inp.sprintTap = false;
         const winput = {

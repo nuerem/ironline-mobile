@@ -204,6 +204,7 @@ export class HUD {
       sweep: $('#minimap .sweep', r),
       tally: $('#tally', r), tallyTotal: $('#tally .total', r), tallyLines: $('#tally .lines', r), tallyName: $('#tally .name', r),
       medals: $('#medals', r), ammoWarn: $('#ammoWarn', r),
+      fragKey: $('#ammo .equip > kbd', r), lookHint: $('#lookHint', r),
     };
     // Health bar ticks (every 25 hp).
     $('#health .ticks', r).innerHTML = '<i></i><i></i><i></i>';
@@ -240,6 +241,7 @@ export class HUD {
 
   refreshLanguage() {
     for (const el of this.root.querySelectorAll('[data-label]')) el.textContent = tr(el.dataset.label);
+    this._applyTouchHints();
     this._cache = {};
     this._ammoMode = undefined;
     this._sbT = 0;
@@ -247,6 +249,51 @@ export class HUD {
     if (this.depotMap.root) {
       this.depotMap.root.remove();
       this.depotMap = new DepotMap(this.root);
+    }
+  }
+
+  _touchMode() {
+    return this.game?.input?.touchMode === true;
+  }
+
+  /** Re-render touch-aware key hints after the overlay turns on or off. */
+  refreshTouchMode() {
+    if (!this.root || !this.el) return;
+    this._applyTouchHints();
+    this._cache = {};
+    this._ammoMode = undefined;
+    this._sbT = 0;
+  }
+
+  /** Swap desktop keycaps for touch labels in place; desktop markup stays byte-identical. */
+  _applyTouchHints() {
+    const el = this.el;
+    if (!el) return;
+    const touch = this._touchMode();
+    const restart = el.resetKey?.parentElement;
+    if (restart && el.resetKey) {
+      if (touch) {
+        restart.innerHTML = `<kbd class="touch-key">${esc(tr('Range Reset'))}</kbd>`;
+      } else {
+        restart.innerHTML = '<kbd>F</kbd><span data-label="RESET"></span>';
+        const lbl = restart.querySelector('[data-label]');
+        if (lbl) lbl.textContent = tr('RESET');
+      }
+      el.resetKey = restart.querySelector('kbd');
+    }
+    const inspectKey = el.inspect?.querySelector?.('kbd');
+    if (inspectKey) {
+      inspectKey.textContent = touch ? tr('Tap') : 'I';
+      inspectKey.classList?.toggle('touch-key', touch);
+    }
+    if (el.fragKey) {
+      el.fragKey.textContent = touch ? tr('Frag') : 'G';
+      el.fragKey.classList?.toggle('touch-key', touch);
+    }
+    if (el.lookHint) {
+      el.lookHint.textContent = tr(touch
+        ? 'Drag right side to look · Top bar to pause'
+        : 'Mouse or arrow keys to look · Esc to pause');
     }
   }
 
@@ -563,7 +610,12 @@ export class HUD {
       }
       if (this._cache.warn !== warn) {
         this._cache.warn = warn;
-        this.el.ammoWarn.innerHTML = warn ? (warn === 'RELOAD' ? '<kbd>R</kbd>' + tr(warn) : tr(warn)) : '';
+        const touch = this._touchMode();
+        this.el.ammoWarn.innerHTML = warn
+          ? (warn === 'RELOAD'
+            ? (touch ? `<kbd class="touch-key">${esc(tr('Reload'))}</kbd>` : '<kbd>R</kbd>' + tr('RELOAD'))
+            : tr(warn))
+          : '';
         this.el.ammoWarn.className = warn === 'RELOAD' || warn === 'NO AMMO' ? 'hot' : '';
       }
     }
@@ -637,7 +689,7 @@ export class HUD {
     if (range) {
       a = rangeTotal(g.matchStats.hits); b = rangeTotal(range.points);
       this._set(this.el.lblA, 'la', 'text', tr('HITS')); this._set(this.el.lblB, 'lb', 'text', tr('PTS'));
-      this._set(this.el.resetKey, 'rk', 'text', range.resetKey);
+      this._set(this.el.resetKey, 'rk', 'text', this._touchMode() ? tr('Range Reset') : range.resetKey);
     } else if (mode.teams) {
       a = mode.score[p.team]; b = mode.score[1 - p.team];
       this._set(this.el.lblA, 'la', 'text', tr('FRIENDLY')); this._set(this.el.lblB, 'lb', 'text', tr('ENEMY'));
@@ -689,9 +741,14 @@ export class HUD {
       const elapsed = Math.max(0, min - g.respawnTimer);
       d.querySelector('.dbar i').style.transform = `scaleX(${Math.min(1, elapsed / total).toFixed(3)})`;
       d.querySelector('.dbar').classList.toggle('ready', elapsed >= min);
-      this._set(d.querySelector('.dtxt'), 'dt', 'html', elapsed < min ? tr('DEPLOYING…') :
-        zh ? `<kbd>SPACE</kbd> 立即重生 · ${Math.ceil(Math.max(0, total - elapsed))} 秒后自动重生` :
-          `<kbd>SPACE</kbd> DEPLOY NOW · AUTO ${Math.ceil(Math.max(0, total - elapsed))}s`);
+      const remain = Math.ceil(Math.max(0, total - elapsed));
+      const touch = this._touchMode();
+      this._set(d.querySelector('.dtxt'), 'dt', 'html', elapsed < min ? tr('DEPLOYING…')
+        : touch
+          ? (zh ? `<kbd class="touch-key">${esc(tr('Tap'))}</kbd> 立即重生 · ${remain} 秒后自动重生`
+            : `<kbd class="touch-key">${esc(tr('Tap'))}</kbd> TO DEPLOY · AUTO ${remain}s`)
+          : (zh ? `<kbd>SPACE</kbd> 立即重生 · ${remain} 秒后自动重生`
+            : `<kbd>SPACE</kbd> DEPLOY NOW · AUTO ${remain}s`));
     } else if (this.el.death.classList.contains('on')) {
       this.el.death.classList.remove('on');
       this.el.deathfx.classList.remove('on');
@@ -864,7 +921,9 @@ export class HUD {
       ];
       sb.querySelector('.cols').innerHTML = '<dl>' + stats.map(([label, value]) =>
         `<div><dt>${tr(label)}</dt><dd>${esc(value)}</dd></div>`).join('') + '</dl>';
-      sb.querySelector('.sbfoot').innerHTML = `<span><kbd>${esc(range.resetKey)}</kbd>${tr('RESET STATS')}</span>`;
+      sb.querySelector('.sbfoot').innerHTML = this._touchMode()
+        ? `<span><kbd class="touch-key">${esc(tr('Range Reset'))}</kbd>${tr('RESET STATS')}</span>`
+        : `<span><kbd>${esc(range.resetKey)}</kbd>${tr('RESET STATS')}</span>`;
       return;
     }
     sb.querySelector('.mtime').textContent = this.el.timer.textContent;

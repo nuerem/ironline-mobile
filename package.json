@@ -6,7 +6,9 @@
     "dev": "vite --host",
     "build": "vite build",
     "preview": "vite preview --host",
-    "test": "node --test --test-concurrency=1 tools/perf/*.test.mjs tools/qa/*.test.mjs tools/qa/*_motion.mjs tools/qa/*_traversal.mjs tools/qa/spawn_*.mjs tools/qa/bot_decisions.mjs tools/qa/depot_bakes.mjs tools/qa/prop_lod.mjs tools/qa/sprint_input.mjs tools/qa/eye_clearance.mjs tools/qa/stance_clearance.mjs tools/qa/jank_contacts.mjs tools/qa/static_batch.mjs && node tools/qa/depot_map.mjs --check"
+    "test": "node --test --test-concurrency=1 tools/perf/*.test.mjs tools/qa/*.test.mjs tools/qa/*_motion.mjs tools/qa/*_traversal.mjs tools/qa/spawn_*.mjs tools/qa/bot_decisions.mjs tools/qa/depot_bakes.mjs tools/qa/prop_lod.mjs tools/qa/sprint_input.mjs tools/qa/eye_clearance.mjs tools/qa/stance_clearance.mjs tools/qa/jank_contacts.mjs tools/qa/static_batch.mjs && node tools/qa/depot_map.mjs --check",
+    "build:mobile": "vite build && npx cap sync android",
+    "cap:sync": "npx cap sync android"
   },
   "repository": {
     "type": "git",
@@ -28,13 +30,20 @@
     "@recast-navigation/three": "^0.43.1",
     "n8ao": "2.0.1",
     "postprocessing": "^6.39.5",
-    "three": "^0.186.1"
+    "three": "^0.186.1",
+    "@capacitor/core": "6.2.4",
+    "@capacitor/android": "6.2.4",
+    "@capacitor/haptics": "6.0.3",
+    "@capacitor/screen-orientation": "6.0.4",
+    "@capacitor/status-bar": "6.0.3",
+    "@capacitor/app": "6.0.3"
   },
   "devDependencies": {
     "@gltf-transform/cli": "^4.5.1",
     "meshoptimizer": "1.1.1",
     "playwright": "^1.64.0",
-    "vite": "^8.3.4"
+    "vite": "^8.3.4",
+    "@capacitor/cli": "6.2.4"
   },
   "type": "module"
 }

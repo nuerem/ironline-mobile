@@ -1,0 +1,299 @@
+/* Touch controls for phones and tablets. Desktop keyboard/mouse stays unchanged.
+   Layers: look zone (0) < move zone (1) < action cluster / left fire (2) < top bar (3). */
+#touchControls {
+  --tc-scale: 1;
+  --tc-opacity: 0.88;
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  display: none;
+  pointer-events: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  font-family: var(--font);
+  color: var(--fg);
+}
+#touchControls.on { display: block; }
+#touchControls *, #touchControls *::before, #touchControls *::after {
+  box-sizing: border-box;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.tc-zone {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+}
+.tc-look {
+  left: 30vw;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 0;
+}
+.tc-look.active { background: radial-gradient(ellipse at 70% 55%, rgba(255, 255, 255, 0.035), transparent 65%); }
+.tc-move {
+  left: 0;
+  bottom: 0;
+  width: min(40vw, 380px);
+  height: min(78vh, 380px);
+  min-height: 150px;
+  z-index: 1;
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.tc-move-hint {
+  position: absolute;
+  left: calc(14px + env(safe-area-inset-left, 0px));
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  padding: 2px 7px;
+  font: 700 10px/1.4 var(--font);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--dim);
+  background: rgba(9, 12, 15, 0.4);
+  border: 1px solid var(--line);
+  opacity: var(--tc-opacity);
+  pointer-events: none;
+}
+.tc-move.active .tc-move-hint { opacity: 0; }
+
+.tc-stick {
+  position: absolute;
+  left: 50%;
+  top: 55%;
+  width: calc(112px * var(--tc-scale));
+  height: calc(112px * var(--tc-scale));
+  margin: 0;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  opacity: calc(var(--tc-opacity) * 0.45);
+  transition: opacity 0.12s ease;
+  will-change: left, top;
+}
+.tc-move.active .tc-stick { opacity: var(--tc-opacity); transition: none; }
+.tc-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.5px solid rgba(238, 242, 245, 0.55);
+  background:
+    radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.08) 0 30%, transparent 31%),
+    radial-gradient(circle at 50% 50%, transparent 62%, rgba(255, 200, 61, 0.18) 63% 100%);
+  box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.45);
+}
+.tc-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(46px * var(--tc-scale));
+  height: calc(46px * var(--tc-scale));
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle at 38% 32%, rgba(255, 255, 255, 0.42), rgba(238, 242, 245, 0.16) 55%, rgba(9, 12, 15, 0.72));
+  border: 1.5px solid rgba(255, 200, 61, 0.75);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+  will-change: transform;
+}
+
+.tc-topbar {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+.tc-topbtn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: rgba(9, 12, 15, 0.68);
+  color: var(--fg);
+  font: 700 clamp(10px, calc(11px * var(--tc-scale)), 14px)/1 var(--font);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  clip-path: var(--cut-s);
+  -webkit-appearance: none;
+  appearance: none;
+  opacity: var(--tc-opacity);
+}
+.tc-topbtn .tc-ico { font-size: 14px; line-height: 1; }
+.tc-topbtn:active, .tc-topbtn.pressed { border-color: var(--gold); color: var(--gold); background: rgba(255, 200, 61, 0.18); filter: brightness(1.2); }
+.tc-topbtn[hidden] { display: none; }
+.tc-range-btn { border-color: rgba(255, 200, 61, 0.55); color: var(--gold2); }
+
+.tc-cluster {
+  --col: max(44px, calc(46px * var(--tc-scale)));
+  position: absolute;
+  right: calc(env(safe-area-inset-right, 0px) + 8px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 8px);
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  width: calc(6 * var(--col) + 20px);
+  justify-items: stretch;
+  align-items: stretch;
+  pointer-events: none;
+}
+
+.tc-btn {
+  pointer-events: auto;
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  height: max(44px, calc(46px * var(--tc-scale)));
+  min-height: 44px;
+  padding: 2px 1px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: rgba(9, 12, 15, 0.62);
+  color: var(--fg);
+  font: 700 clamp(8px, calc(9px * var(--tc-scale)), 12px)/1.05 var(--font);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  clip-path: var(--cut-s);
+  -webkit-appearance: none;
+  appearance: none;
+  opacity: var(--tc-opacity);
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.tc-btn .tc-ico {
+  font-size: clamp(11px, calc(14px * var(--tc-scale)), 18px);
+  line-height: 1;
+  font-weight: 600;
+  pointer-events: none;
+}
+.tc-btn .tc-label {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.tc-btn.pressed {
+  background: rgba(255, 200, 61, 0.3);
+  border-color: var(--gold);
+  color: #15110a;
+  filter: brightness(1.25);
+  transform: scale(0.96);
+}
+.tc-btn.on {
+  background: rgba(255, 200, 61, 0.2);
+  border-color: var(--gold);
+  color: var(--gold2);
+  box-shadow: inset 0 0 0 1px rgba(255, 200, 61, 0.35);
+}
+.tc-btn.tc-unavailable {
+  opacity: 0.2;
+  pointer-events: none;
+  filter: grayscale(1);
+}
+.tc-btn.tc-fire {
+  grid-column: span 2;
+  background: rgba(150, 36, 36, 0.55);
+  border-color: rgba(255, 110, 110, 0.55);
+  font-size: clamp(10px, calc(11px * var(--tc-scale)), 14px);
+  flex-direction: row;
+  gap: 6px;
+}
+.tc-btn.tc-fire .tc-ico { font-size: clamp(16px, calc(20px * var(--tc-scale)), 26px); }
+.tc-btn.tc-fire.pressed { background: rgba(255, 77, 90, 0.5); border-color: var(--enemy); color: #fff; }
+.tc-btn.tc-aim, .tc-btn.tc-crouch, .tc-btn.tc-reload { border-color: rgba(238, 242, 245, 0.3); }
+.tc-btn.tc-aim.on { background: rgba(255, 200, 61, 0.22); border-color: var(--gold); color: var(--gold2); }
+.tc-btn.tc-slot1.on .tc-ico, .tc-btn.tc-slot2.on .tc-ico { color: var(--gold); }
+
+.tc-left-fire {
+  display: none;
+  position: absolute;
+  left: calc(env(safe-area-inset-left, 0px) + 10px);
+  top: 48%;
+  transform: translateY(-50%);
+  z-index: 2;
+  width: max(64px, calc(78px * var(--tc-scale)));
+  height: max(52px, calc(58px * var(--tc-scale)));
+  flex-direction: column;
+  gap: 2px;
+  background: rgba(150, 36, 36, 0.6);
+  border-color: rgba(255, 110, 110, 0.6);
+  font-size: clamp(10px, calc(11px * var(--tc-scale)), 14px);
+}
+.tc-left-fire .tc-ico { font-size: clamp(18px, calc(22px * var(--tc-scale)), 28px); }
+#touchControls.left-fire .tc-left-fire { display: inline-flex; }
+.tc-left-fire.pressed { background: rgba(255, 77, 90, 0.52); border-color: var(--enemy); color: #fff; transform: translateY(-50%) scale(0.96); }
+
+/* Compact landscape phones: keep targets 44px and the action grid clear of the stick. */
+@media (orientation: landscape) and (max-height: 460px) {
+  .tc-cluster {
+    --col: max(44px, calc(44px * var(--tc-scale)));
+    gap: 3px;
+    width: calc(6 * var(--col) + 15px);
+    right: calc(env(safe-area-inset-right, 0px) + 6px);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 6px);
+  }
+  .tc-btn { height: max(44px, calc(44px * var(--tc-scale))); }
+  .tc-move { height: min(82vh, 320px); }
+  .tc-topbar { top: calc(env(safe-area-inset-top, 0px) + 4px); }
+  .tc-left-fire { top: calc(50% + 40px); }
+}
+/* Narrow phones: drop top-bar glyphs and tighten padding so all four actions fit >=44px. */
+@media (max-width: 430px) {
+  .tc-topbar {
+    gap: 3px;
+    max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 8px);
+  }
+  .tc-topbtn {
+    padding: 4px 5px;
+    gap: 2px;
+    font-size: clamp(9px, calc(9.5px * var(--tc-scale)), 11px);
+    letter-spacing: 0.04em;
+  }
+  .tc-topbtn .tc-ico { display: none; }
+}
+@media (orientation: landscape) and (max-height: 240px) {
+  .tc-cluster {
+    --col: max(44px, calc(42px * var(--tc-scale)));
+    gap: 2px;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 2px);
+  }
+  .tc-btn { height: 44px; }
+}
+@media (orientation: portrait) {
+  .tc-look { left: 0; top: 0; bottom: 34vh; }
+  .tc-move { width: 46vw; height: 40vh; }
+  .tc-cluster { --col: max(44px, calc(44px * var(--tc-scale))); }
+  .tc-left-fire { top: 36%; }
+}
+
+/* Desktop pointers never see the touch layer unless the player explicitly enables it. */
+@media (hover: hover) and (pointer: fine) {
+  html:not(.touch-mode) #touchControls { display: none; }
+}

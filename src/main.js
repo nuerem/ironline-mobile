@@ -3,7 +3,10 @@ import '@fontsource/rajdhani/600.css';
 import '@fontsource/rajdhani/700.css';
 import '@fontsource/barlow-condensed/600.css';
 import './ui/hud.css';
+import './ui/touch.css';
 import { Game } from './game/Game.js';
+import { nativeBridge, initNative, touchControlsEnabled } from './core/Native.js';
+import { TouchControls } from './ui/TouchControls.js';
 import { BootCompileTimeout } from './render/BootCompile.js';
 import { FrameRecovery } from './render/FrameRecovery.js';
 import { Menu, loadSettings, saveSettings } from './ui/Menu.js';
@@ -45,13 +48,28 @@ const TIPS = zh ? [
   'Tactical reloads keep a round chambered and are faster.',
   'Bots hear footsteps and gunfire. Walk with Alt or crouch to move quietly.',
 ];
-loading.querySelector('.tip').textContent = (zh ? '提示 · ' : 'TIP · ') + TIPS[(Math.random() * TIPS.length) | 0];
+const TOUCH_TIPS = zh ? [
+  '拖动左侧摇杆移动，双击前推或推过外圈可冲刺。',
+  '顶部栏可暂停、打开地图、查看记分板和重置靶场。',
+  '点击 ADS 切换瞄准，开镜后按住屏息稳定狙击镜。',
+  '可变倍率瞄具可点击倍率按钮在 4× 和 8× 之间切换。',
+  '按钮大小、透明度、左手开火和陀螺仪可在设置 → 触控操作中调整。',
+] : [
+  'Drag the left stick to move; push past the ring or double-push forward to sprint.',
+  'The top bar pauses, opens the route map, scoreboard and range reset.',
+  'Tap ADS to aim. Hold Breath while scoped to steady the lens.',
+  'Variable optics switch between 4× and 8× with the Zoom button.',
+  'Button size, opacity, left fire and gyro live in Settings → Touch controls.',
+];
+const tips = touchControlsEnabled(settings) ? TOUCH_TIPS : TIPS;
+loading.querySelector('.tip').textContent = (zh ? '提示 · ' : 'TIP · ') + tips[(Math.random() * tips.length) | 0];
 
 const game = new Game(canvas, settings);
 window.__game = game; // debugging / automated playtests
+initNative();
 
 async function boot() {
-  let last;
+  let last, timing = null;
   // Suspension and recovery both start a fresh interval, including FPS and
   // dynamic-resolution samples. Context loss can happen partway through init.
   const resetClock = () => {
@@ -80,7 +98,54 @@ async function boot() {
   }
   if (recovery.blocked) return;
   loading.remove();
-  const menu = new Menu(game);
+  let menu = null;
+
+  // Shared pause path for pointer-lock loss, touch top bar, backgrounding and native app pause.
+  function pauseGame({ lock = false, background = false } = {}) {
+    if (recovery.blocked) return false;
+    if (!game.started || game.paused) {
+      if (background) game.audio?.suspend?.();
+      else game.audio?.pausePendingActions?.();
+      return false;
+    }
+    game.paused = true;
+    if (background) game.audio?.suspend?.();
+    else game.audio?.pausePendingActions?.();
+    timing?.reset?.();
+    game.touch?.resetTransient?.();
+    if (!lock && !game.input?.touchMode) game.input?.unlock?.();
+    menu?.open?.(true);
+    return true;
+  }
+
+  // Keep the touch overlay in sync with the saved preference and auto-detection.
+  function syncTouchControls() {
+    const input = game.input;
+    const supported = typeof input?.setTouchMode === 'function' && typeof document !== 'undefined' && document.body;
+    const want = supported && touchControlsEnabled(game.settings);
+    if (want) {
+      if (!game.touch) {
+        try { game.touch = new TouchControls(game, { onPause: () => pauseGame() }); }
+        catch (error) { console.warn('Touch controls unavailable', error); game.touch = null; }
+      } else {
+        game.touch.applySettings?.();
+        input.setTouchMode?.(true);
+      }
+    } else {
+      if (game.touch) {
+        const old = game.touch;
+        game.touch = null;
+        try { old.destroy?.(); } catch { /* ignore */ }
+      }
+      game.input?.setTouchMode?.(false);
+    }
+    menu?.refreshTouchMode?.();
+    game.hud?.refreshTouchMode?.();
+  }
+  game.syncTouchControls = syncTouchControls;
+  syncTouchControls();
+
+  menu = new Menu(game);
   game.menu = menu;
   menu.open(false);
 
@@ -99,10 +164,7 @@ async function boot() {
       return;
     }
     if (!locked && game.started && game.match.state === 'live' && !menu.isOpen) {
-      game.paused = true;
-      game.audio?.pausePendingActions?.();
-      timing?.reset();
-      menu.open(true);
+      pauseGame({ lock: true });
     }
   };
   addEventListener('keydown', (e) => {
@@ -116,7 +178,7 @@ async function boot() {
   addEventListener('beforeunload', () => saveSettings(settings));
 
   last = performance.now();
-  const timing = game.perf?.timing;
+  timing = game.perf?.timing;
   const frame = (now) => {
     if (recovery.blocked || recovery.retrying || document.hidden) return;
     // QA harness hook: fixed simulation step so headless tests are deterministic and fast.
@@ -126,6 +188,7 @@ async function boot() {
     last = now;
     try {
       timing?.begin();
+      game.touch?.update(dt);
       if (timing) timing.phase = 'playerAndMatch';
       game.update(dt);
       if (timing) timing.phase = 'frame timing';
@@ -160,11 +223,23 @@ async function boot() {
     timing?.watchFirstFrame?.();
   }
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) game.audio?.pausePendingActions?.();
+    if (document.hidden) pauseGame({ background: true });
+    else game.audio?.resume?.();
     wake();
   });
   document.addEventListener('resume', wake);
   addEventListener('pageshow', event => { if (event.persisted) wake(); });
+
+  // Capacitor app lifecycle: pause the match and freeze audio when backgrounded, then
+  // requeue the frame loop and resume audio when the shell comes back.
+  nativeBridge.onPause(() => {
+    pauseGame({ background: true });
+  });
+  nativeBridge.onResume(() => {
+    if (document.hidden) return;
+    game.audio?.resume?.();
+    wake();
+  });
 
   // A machine can sleep with a visible tab. Allow one fresh input to
   // requeue a missing frame, preserving the gap in the stall report.
@@ -203,6 +278,15 @@ async function boot() {
   addEventListener('keydown', retryAudio);
   addEventListener('keydown', retryFrame);
   addEventListener('pointerdown', retryFrame);
+  // Unlock/resume Web Audio on the first trusted touch or pointer gesture. Capture phase
+  // so overlay buttons that stop propagation still wake the audio context.
+  const unlockAudio = (event) => {
+    if (event?.isTrusted === false || document.hidden || recovery.blocked) return;
+    try { game.audio?.init?.(); game.audio?.resume?.(); } catch { /* audio unavailable */ }
+  };
+  addEventListener('touchstart', unlockAudio, { passive: true, capture: true });
+  addEventListener('pointerdown', unlockAudio, { passive: true, capture: true });
+  addEventListener('mousedown', unlockAudio, { passive: true, capture: true });
   schedule();
 }
 boot();

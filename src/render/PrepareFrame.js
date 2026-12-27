@@ -25,7 +25,7 @@ export async function waitForUploads(gl, budget = 5000, current) {
 // Prime the actual skinned material variants with the world lighting. The
 // actor roster doesn't exist during loading, so compile on a detached copy
 // without creating an animation mixer, a physics actor or a shadow caster.
-export async function prepareFrame(game, keys) {
+export async function prepareFrame(game, keys, onProgress = null) {
   const { renderer: view, charTemplate, viewmodel, materials } = game;
   const r = view.renderer, gl = r.getContext(), epoch = r.info;
   // A restored context has fresh capabilities and cannot resume this launch.
@@ -76,16 +76,18 @@ export async function prepareFrame(game, keys) {
     if (!await bootCompile(r, () => {
       r.compile(actor, view.camera, view.scene);
       if (r.shadowMap?.enabled) r.compile(actorShadows(view), view.camera);
-    }, current)) return;
+    }, current, p => onProgress?.(0.7 * p))) return;
   } finally {
     if (r.info === epoch) r.setRenderTarget(target, face, mip);
   }
 
   // Three r186 queries the program log, uniforms and attributes lazily
   // together. Pay that cost here and yield to the loading UI between batches.
+  onProgress?.(0.72);
   await inBatches(epoch.programs, program => program.getUniforms(), current);
   await inBatches(textures, texture => r.initTexture(texture), current);
   if (!current()) return;
+  onProgress?.(0.8);
   // A material-only compile skips postprocessing and depth passes. Draw
   // once before a scope or probe can sample the global shadow map.
   view.render(0);
@@ -103,8 +105,10 @@ export async function prepareFrame(game, keys) {
   await waitForUploads(gl, view.gpuInfo?.software ? 10000 : 5000, current);
   // Most late arrivals are ready by the end of the first draw. Never
   // wait here for the network or for models the range doesn't use.
+  onProgress?.(0.86);
   await prepareStreamedProps(game, current);
   if (!current()) return;
+  onProgress?.(0.98);
   view.resetFrameTiming();
 }
 

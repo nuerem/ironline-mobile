@@ -24,6 +24,7 @@ export class AdaptiveQuality {
 
   active() {
     const s = this.g.settings;
+    if (Number(s.targetFps) === 0) return false; // Unlimited: no automatic step-downs
     return s.adaptiveQuality !== false && s.qualityAuto !== false && !window.__qaFixedDt && !navigator.webdriver
       && !this.g._benchRunning && this.level < ADAPTIVE_STEPS.length;
   }
@@ -46,7 +47,9 @@ export class AdaptiveQuality {
     const fps = (1000 * this.n) / this.sum;
     this.n = 0; this.sum = 0;
     this.window = 10000;
-    if (fps < 30) this.stepDown(fps);
+    // At a 30 fps target, ~24 fps is the sustained-drop boundary; 60 fps keeps 30 fps.
+    const dropBelow = Number(this.g.settings.targetFps) === 30 ? 24 : 30;
+    if (fps < dropBelow) this.stepDown(fps);
   }
 
   stepDown(fps) {

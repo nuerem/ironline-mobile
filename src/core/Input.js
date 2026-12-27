@@ -52,6 +52,13 @@ export class Input {
     this.freeLook = false;
     this.enabled = true;
     this.onLockChange = null;
+    // Touch controls use semantic virtual actions and analog axes. Desktop
+    // keyboard/mouse bindings stay untouched, and touch mode never needs pointer lock.
+    this.touchMode = false;
+    this.virtualDown = new Set();
+    this.virtualPressed = new Set();
+    this.virtualReleased = new Set();
+    this._move = { x: 0, y: 0 };
 
     const active = () => this.enabled && this.hasControl && !document.hidden;
     addEventListener('keydown', (e) => {
@@ -107,6 +114,15 @@ export class Input {
       if (samples?.length > 1) for (const sample of samples) addMotion(sample);
     });
     document.addEventListener('pointerlockchange', () => {
+      // Touch play never uses pointer lock; a stale native lock change must not pause it.
+      if (this.touchMode) {
+        if (this.freeLook) {
+          this.freeLook = false;
+          this.element.classList?.remove('free-look');
+          if (document.pointerLockElement === element) document.exitPointerLock?.();
+        }
+        return;
+      }
       // A browser can grant an old request after we have started without capture.
       if (this.freeLook) {
         if (document.pointerLockElement === element) document.exitPointerLock?.();
@@ -128,10 +144,30 @@ export class Input {
   }
 
   get hasControl() {
-    return this.freeLook || document.pointerLockElement === this.element;
+    return this.touchMode || this.freeLook || document.pointerLockElement === this.element;
+  }
+
+  setTouchMode(on) {
+    const next = !!on;
+    if (this.touchMode === next) return;
+    this.touchMode = next;
+    if (next) {
+      this.freeLook = false;
+      this.element.classList?.remove?.('free-look');
+      if (document.pointerLockElement === this.element) document.exitPointerLock?.();
+      this.locked = false;
+      this.mouseDX = this.mouseDY = 0;
+    } else {
+      this._clearVirtual();
+      this.mouseDX = this.mouseDY = 0;
+    }
   }
 
   async lock({ allowFreeLook = false } = {}) {
+    if (this.touchMode) {
+      this._discardLock = false;
+      return !document.hidden;
+    }
     if (document.hidden) return false;
     this._discardLock = false;
     if (this.element.requestPointerLock) {
@@ -189,6 +225,7 @@ export class Input {
   }
 
   unlock() {
+    if (this.touchMode) return;
     if (!this.freeLook) return document.exitPointerLock?.();
     this.freeLook = false;
     this.element.classList?.remove('free-look');
@@ -242,6 +279,62 @@ export class Input {
     return x || y ? { x, y } : null;
   }
 
+  _clearVirtual() {
+    for (const a of this.virtualDown) this.virtualReleased.add(a);
+    this.virtualDown.clear();
+    this.virtualPressed.clear();
+    this._move.x = this._move.y = 0;
+  }
+
+  /** Press a semantic touch action (same edge semantics as a key or mouse button). */
+  virtualPress(action, opts = {}) {
+    if (!action) return;
+    if (action === 'sprint' && opts.doubleTap) this.sprintDoubleTap = true;
+    if (this.virtualDown.has(action)) return;
+    this.virtualDown.add(action);
+    this.virtualPressed.add(action);
+    // Keep one chronological press list for lastPressedIndex across keys and touch.
+    this.pressed.delete(action);
+    this.pressed.add(action);
+  }
+
+  virtualRelease(action) {
+    if (!action || !this.virtualDown.has(action)) return;
+    this.virtualDown.delete(action);
+    this.virtualReleased.add(action);
+  }
+
+  setVirtual(action, down, opts) {
+    if (down) this.virtualPress(action, opts);
+    else this.virtualRelease(action);
+  }
+
+  /** Analog movement from the floating stick, layered with keyboard axes if both exist. */
+  setMoveAxes(x = 0, y = 0) {
+    this._move.x = Number.isFinite(x) ? Math.max(-1, Math.min(1, x)) : 0;
+    this._move.y = Number.isFinite(y) ? Math.max(-1, Math.min(1, y)) : 0;
+  }
+
+  moveAxes() {
+    let x = (this.is('right') ? 1 : 0) - (this.is('left') ? 1 : 0);
+    let y = (this.is('forward') ? 1 : 0) - (this.is('back') ? 1 : 0);
+    // Virtual movement axes are authoritative while the touch stick is displaced.
+    if (this.touchMode && (Math.abs(this._move.x) > 0.001 || Math.abs(this._move.y) > 0.001)) {
+      x = this._move.x;
+      y = this._move.y;
+    }
+    const len = Math.hypot(x, y);
+    if (len > 1) { x /= len; y /= len; }
+    return { x, y };
+  }
+
+  /** Add smoothed touch/gyro look deltas in mouse-count units (pixels). */
+  addLook(dx, dy) {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    this.mouseDX += dx;
+    this.mouseDY += dy;
+  }
+
   clear() {
     this.wasCleared = true;
     this.resetSprintTaps();
@@ -252,14 +345,32 @@ export class Input {
     for (const c of this.down) this.released.add(c);
     this.down.clear();
     this.pressed.clear();
+    this._clearVirtual();
     if (this.pressTimes.size) this.pressTimes.clear();
     if (this.tapDurations.size) this.tapDurations.clear();
     this.mouseDX = this.mouseDY = this.wheel = 0;
   }
 
-  is(action) { return this.bindings[action]?.some((c) => this.down.has(c)) ?? false; }
-  justPressed(action) { return this.bindings[action]?.some((c) => this.pressed.has(c)) ?? false; }
-  justReleased(action) { return this.bindings[action]?.some((c) => this.released.has(c)) ?? false; }
+  is(action) {
+    if (this.virtualDown.has(action)) return true;
+    if (this.bindings[action]?.some((c) => this.down.has(c))) return true;
+    if (this.touchMode) {
+      const m = this._move;
+      if (action === 'forward') return m.y > 0.25;
+      if (action === 'back') return m.y < -0.25;
+      if (action === 'right') return m.x > 0.25;
+      if (action === 'left') return m.x < -0.25;
+    }
+    return false;
+  }
+
+  justPressed(action) {
+    return this.virtualPressed.has(action) || this.pressed.has(action) || (this.bindings[action]?.some((c) => this.pressed.has(c)) ?? false);
+  }
+
+  justReleased(action) {
+    return this.virtualReleased.has(action) || (this.bindings[action]?.some((c) => this.released.has(c)) ?? false);
+  }
 
   lastPressedIndex(actions, wheelSlot = -1) {
     let last = wheelSlot;
@@ -268,6 +379,8 @@ export class Input {
         if (wheelSlot !== -1) last = wheelSlot;
         continue;
       }
+      const virtualSlot = actions.indexOf(code);
+      if (virtualSlot !== -1) { last = virtualSlot; continue; }
       for (let i = 0; i < actions.length; i++) {
         if (this.bindings[actions[i]]?.includes(code)) last = i;
       }
@@ -291,6 +404,8 @@ export class Input {
     this.wasCleared = false;
     this.sprintDoubleTap = false;
     this.pressed.clear();
+    this.virtualPressed.clear();
+    this.virtualReleased.clear();
     if (this.pressTimes.size) this.pressTimes.clear();
     if (this.tapDurations.size) this.tapDurations.clear();
     this.released.clear();

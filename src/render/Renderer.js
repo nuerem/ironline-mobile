@@ -9,6 +9,7 @@ import { FsrPass, PRESET_UPSCALING } from './Fsr.js';
 import { skipEmptyBatches } from './BatchDraws.js';
 import { GpuTimer } from './GpuTimer.js';
 import { uploadRing } from './UploadRing.js';
+import { hasCoarsePointer, isNativePlatform } from '../core/Native.js';
 
 /* ------------------------------------------------------------------------------------------------
  * Custom effects
@@ -602,13 +603,27 @@ export class Renderer {
     const s = this.settings, gl = this.renderer.getContext();
     let name = '';
     try { const ext = gl.getExtension('WEBGL_debug_renderer_info'); name = String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)); } catch { /* ignore */ }
-    const touch = navigator.maxTouchPoints > 1;
+    const agent = String(globalThis.navigator?.userAgent || '');
+    const touch = Number(globalThis.navigator?.maxTouchPoints) > 1;
     const software = /swiftshader|llvmpipe|softpipe|microsoft basic render/i.test(name);
     // Chrome/ANGLE: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, …)"; Safari masks it as "Apple GPU" (Mac and iOS).
-    const apple = /apple m\d|apple gpu/i.test(name) && !(touch && /iphone|ipad|mobile/i.test(navigator.userAgent)) && !(touch && /apple gpu/i.test(name) && !/mac/i.test(navigator.platform || ''));
-    const mobile = !apple && (/mali|adreno|powervr|apple gpu/i.test(name) || (touch && /android|iphone|ipad/i.test(navigator.userAgent)));
+    const apple = /apple m\d|apple gpu/i.test(name) && !(touch && /iphone|ipad|mobile/i.test(agent)) && !(touch && /apple gpu/i.test(name) && !/mac/i.test(globalThis.navigator?.platform || ''));
+    // Android/iOS browsers and the Capacitor shell are mobile even when the GPU string is masked or generic.
+    // A coarse pointer alone is enough on tablets; fine-pointer touch laptops keep their desktop tier.
+    const nativeShell = isNativePlatform();
+    const mobile = !apple && (/mali|adreno|powervr|apple gpu/i.test(name)
+      || /android|iphone|ipad|ipod/i.test(agent)
+      || nativeShell
+      || hasCoarsePointer()
+      || (touch && /mobile|tablet/i.test(agent)));
     const integrated = apple || /intel|uhd graphics|iris|radeon\(tm\) graphics|radeon graphics|vega \d+ graphics/i.test(name);
-    const tier = software || mobile ? 0 : integrated ? 1 : 2;
+    // Phones default to Low. Recent flagship mobile GPUs with enough cores/memory may start at
+    // Medium (still capped below High) so capable devices avoid the harshest cuts.
+    const cores = Number(globalThis.navigator?.hardwareConcurrency) || 0;
+    const memory = Number(globalThis.navigator?.deviceMemory) || 0;
+    const flagship = /adreno \(tm\)? ?(7|8)|adreno ?(7|8)|mali-g7[0-9]|mali-g8[0-9]|mali-g9|immortalis|apple gpu|apple a1[2-9]|apple m[1-9]/i.test(name);
+    const capableMobile = mobile && !software && flagship && (cores === 0 || cores >= 6) && (memory === 0 || memory >= 4);
+    const tier = software || mobile ? (capableMobile ? 1 : 0) : integrated ? 1 : 2;
     this.gpuInfo = { name, tier, software, mobile, integrated, apple };
     if (window.__qaFixedDt || navigator.webdriver) return;
     if (s.qualityAuto !== false || !Number.isInteger(s.quality) || !PRESET_UPSCALING[s.quality]) s.quality = tier;
@@ -660,6 +675,11 @@ export class Renderer {
     // hundreds of ms under software rendering. Retain the local lights and
     // shadow settings on manual presets without scheduling those readbacks.
     if (this.gpuInfo?.software) f.probe = 0;
+    // Mobile auto defaults skip N8AO, god rays, the viewmodel probe readback and its sun shadow.
+    // Manual quality selection (qualityAuto=false), Full render budget and benchmark overrides can restore them.
+    if (this.gpuInfo?.mobile && s.qualityAuto !== false && s.renderBudget !== 'full') {
+      Object.assign(f, { ao: null, godRays: 0, probe: 0, vmShadow: 0 });
+    }
     const lvl = s.qualityAuto !== false && s.adaptiveQuality !== false ? Math.min(ADAPTIVE_STEPS.length, s.adaptiveLevel | 0) : 0;
     for (let i = 0; i < lvl; i++) Object.assign(f, ADAPTIVE_STEPS[i].apply(f, s));
     return Object.assign(f, this.bench);
@@ -736,7 +756,12 @@ export class Renderer {
     // its dynamic floor. Bound that cost on software Auto Low. Manual quality
     // restores the normal output density, independent of the upscaler choice.
     const autoSoftware = this.gpuInfo?.software && q === 0 && s.qualityAuto !== false;
-    const ratio = fsrOn ? Math.min(dpr, autoSoftware ? 1 : 2) : Math.min(dpr, PR_CAP[q]) * (s.renderScale ?? 1);
+    // Mobile auto presets bound output DPR to keep fill-rate and FSR costs phone-friendly:
+    // Low 1.25 (1.0–1.25), Medium 1.5. Manual quality keeps the normal desktop caps.
+    const autoMobile = this.gpuInfo?.mobile === true && s.qualityAuto !== false;
+    const mobileCap = autoMobile ? (q === 0 ? 1.25 : q === 1 ? 1.5 : 2) : 2;
+    const outputCap = Math.min(autoSoftware ? 1 : 2, mobileCap);
+    const ratio = fsrOn ? Math.min(dpr, outputCap) : Math.min(dpr, Math.min(PR_CAP[q], outputCap)) * (s.renderScale ?? 1);
     // The output also backs textures. On high-DPI ultrawides a legal
     // canvas size can exceed the GPU's maximum texture dimension.
     const cap = (r.capabilities?.maxTextureSize || Infinity) / Math.max(w, h);
@@ -884,8 +909,10 @@ export class Renderer {
    */
   _updateDynRes() {
     const dynOn = this.upscaling === 'dynamic' || this.settings.dynamicRes !== false;
-    // Off when disabled, in QA (fixed-step / automation: 1-fps software rendering would ratchet it down) — reset to 100%.
-    if (!dynOn || window.__qaFixedDt || navigator.webdriver || this.benchRunning) {
+    const target = this.settings.targetFps === 0 ? 0 : this.settings.targetFps === 30 ? 30 : 60;
+    // Off when disabled, Unlimited target, or in QA (fixed-step / automation: 1-fps software rendering would
+    // ratchet it down) — reset to 100%.
+    if (!dynOn || target === 0 || window.__qaFixedDt || navigator.webdriver || this.benchRunning) {
       if (this._drT0 !== undefined) this.resetFrameTiming();
       if (this.dynScale !== 1) { this.dynScale = 1; this.resize(); }
       return;
@@ -928,7 +955,10 @@ export class Renderer {
     let sc = this.dynScale;
     const floor = this._dynFloor ?? 0.55;
     const probing = now - (this._drLastUp ?? -1e9) < 2500;
-    if (ms > 19 || repeated) {
+    // 30 fps targets double the frame interval, so shift the slow/fast thresholds accordingly.
+    const slowMs = target === 30 ? 35 : 19, fastMs = target === 30 ? 32.5 : 17.6;
+    const severeMs = target === 30 ? 70 : 40;
+    if (ms > slowMs || repeated) {
       if (probing) {
         // The probe step failed: undo it, remember the ceiling, back off exponentially before probing again.
         sc = this._drPrev;
@@ -936,9 +966,9 @@ export class Renderer {
         this._drHoldUntil = now + this._drBackoff;
         this._drBackoff = Math.min(60000, this._drBackoff * 2);
         this._drLastUp = -1e9;
-      } else sc = consecutiveStalls ? floor : Math.max(floor, sc - (ms > 40 ? 0.15 : 0.08));
+      } else sc = consecutiveStalls ? floor : Math.max(floor, sc - (ms > severeMs ? 0.15 : 0.08));
       this._drOkSince = now;
-    } else if (ms <= 17.6) {
+    } else if (ms <= fastMs) {
       if (now > this._drHoldUntil) this._drCeil = 2;
       const next = Math.min(1, sc + 0.05);
       if (sc < 1 && now - this._drOkSince > 3000 && next < (this._drCeil ?? 2) - 1e-6) {

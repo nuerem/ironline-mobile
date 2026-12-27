@@ -101,7 +101,12 @@ export class Match {
     g.hud.reset?.();
     if (mode.range) {
       if (restartingRange) g.hud.banner('');
-      else g.hud.banner(def.name, zh ? `移动靶双倍得分 · Tab 查看统计 · ${mode.range.resetKey} 重置` : `MOVING TARGETS 2×  ·  TAB STATS  ·  ${mode.range.resetKey} RESET`, 3.5);
+      else {
+        const touch = g.input?.touchMode === true;
+        g.hud.banner(def.name, touch
+          ? (zh ? '移动靶双倍得分 · 顶部栏查看统计 · 点击重置靶场' : 'MOVING TARGETS 2× · TOP BAR SCOREBOARD · TAP RANGE RESET')
+          : (zh ? `移动靶双倍得分 · Tab 查看统计 · ${mode.range.resetKey} 重置` : `MOVING TARGETS 2×  ·  TAB STATS  ·  ${mode.range.resetKey} RESET`), 3.5);
+      }
       return;
     }
     const perTeam = g.bots.filter((b) => b.team === 1).length;

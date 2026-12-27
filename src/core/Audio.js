@@ -85,6 +85,16 @@ export class Audio {
   // Drop new events before building their graphs so they cannot pile up.
   get running() { return this.ctx?.state === 'running'; }
 
+  // Background/native pause: drop queued action cues and freeze the Web Audio clock
+  // so nothing keeps playing or scheduling while the app is hidden. resume()/gesture wakes it.
+  suspend() {
+    this.pausePendingActions();
+    const ctx = this.ctx;
+    if (ctx?.state === 'running') {
+      try { Promise.resolve(ctx.suspend()).catch(() => {}); } catch { /* context unavailable */ }
+    }
+  }
+
   async resume() {
     const state = this.ctx?.state;
     if (state !== 'suspended' && state !== 'interrupted') return;

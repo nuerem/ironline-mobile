@@ -18,6 +18,10 @@ export const DEFAULT_SETTINGS = {
   // player chooses (upscalingAuto). sharpness drives RCAS (FSR on) or CAS (Off). Adaptive quality steps features
   // down on slow machines while qualityAuto is still true (src/render/Adaptive.js); adaptiveLevel persists.
   renderBudget: 'auto', scopeMode: 'fov', upscaling: 'off', upscalingAuto: true, sharpness: 0.8, adaptiveQuality: true, adaptiveLevel: 0,
+  // Touch/mobile controls (auto-enabled on coarse pointers and native shells; 'touchControls' is null | true | false)
+  // and rendering targets. All values are plain JSON so saves stay portable between desktop and phones.
+  touchControls: null, touchButtonScale: 1, touchOpacity: 0.88, touchLeftFire: false,
+  touchAimAssist: 'low', touchGyro: false, haptics: true, targetFps: 60,
   loadout: { primary: 'm4', secondary: 'p226', attachments: {} },
   career: { xp: 0, matches: 0, wins: 0, kills: 0, deaths: 0 },
 };
@@ -37,12 +41,16 @@ export function loadSettings() {
       for (const [key, min, max] of [
         ['sensitivity', 0.2, 24], ['adsSensMult', 0.3, 4], ['fov', 70, 120], ['viewmodelFov', 40, 70], ['volume', 0, 1],
         ['renderScale', 0.5, 1], ['sharpness', 0, 1], ['botCount', 1, 8],
+        ['touchButtonScale', 0.7, 1.4], ['touchOpacity', 0.25, 1],
       ]) {
         const value = merged[key];
         merged[key] = Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : DEFAULT_SETTINGS[key];
       }
       merged.botCount = Math.round(merged.botCount);
       merged.gpuSampling = merged.gpuSampling === true;
+      if (![30, 60, 0].includes(merged.targetFps)) merged.targetFps = DEFAULT_SETTINGS.targetFps;
+      if (merged.touchControls !== null && typeof merged.touchControls !== 'boolean') merged.touchControls = null;
+      if (!['off', 'low', 'med'].includes(merged.touchAimAssist)) merged.touchAimAssist = DEFAULT_SETTINGS.touchAimAssist;
       if (!['auto', 'lean', 'full'].includes(merged.renderBudget)) merged.renderBudget = 'auto';
       if (merged.scopeMode !== 'pip') merged.scopeMode = 'fov';
       if (merged.upscaling !== 'dynamic' && !PRESET_UPSCALING.includes(merged.upscaling)) {
@@ -51,7 +59,7 @@ export function loadSettings() {
       if (typeof merged.botDifficulty !== 'string' || !Object.hasOwn(DIFFICULTY, merged.botDifficulty)) {
         merged.botDifficulty = DEFAULT_SETTINGS.botDifficulty;
       }
-      for (const key of ['invertY', 'toggleAds', 'holdCrouch']) {
+      for (const key of ['invertY', 'toggleAds', 'holdCrouch', 'touchLeftFire', 'touchGyro', 'haptics']) {
         if (typeof merged[key] !== 'boolean') merged[key] = DEFAULT_SETTINGS[key];
       }
       if (!PRIMARY_LIST.includes(merged.loadout.primary)) merged.loadout.primary = DEFAULT_SETTINGS.loadout.primary;
@@ -96,7 +104,7 @@ function budgetNote(mode) {
   return tr('Adjust output resolution and effects to the quality preset.');
 }
 
-function sidebarHtml() {
+function sidebarHtml(touch = false) {
   return `
         <div class="logo"><div class="mark"><i></i><i></i><i></i></div><div class="word">IRONLINE<small>${tr('TACTICAL SHOOTER')}</small></div></div>
         <div class="menu-head">
@@ -105,12 +113,14 @@ function sidebarHtml() {
         </div>
         <nav>
           <button class="btn resume primary" data-act="resume" style="display:none"><span class="lbl">${tr('Resume')}</span><span class="desc">${tr('Back to the fight')}</span></button>
-          <button class="btn inspect" data-act="inspect" style="display:none"><span class="idx"><kbd>I</kbd></span><span class="lbl">${tr('Inspect weapon')}</span><span class="desc"></span></button>
+          <button class="btn inspect" data-act="inspect" style="display:none"><span class="idx">${touch ? `<kbd class="touch-key">${tr('Tap')}</kbd>` : '<kbd>I</kbd>'}</span><span class="lbl">${tr('Inspect weapon')}</span><span class="desc"></span></button>
           ${NAV.map((n, i) => `<button class="btn ${n.play ? 'play' : ''}" data-act="${n.act}" style="--i:${i}"><span class="idx">0${i + 1}</span><span class="lbl">${tr(n.label)}</span><span class="desc">${tr(n.sub)}</span></button>`).join('')}
           <button class="btn leave" data-act="leave" style="display:none"><span class="lbl">${tr('Leave Match')}</span><span class="desc">${tr('Return to main menu')}</span></button>
         </nav>
         <div class="profile" id="menuProfile"></div>
-        <div class="foot"><span><kbd>ESC</kbd> ${tr('pause')}</span><span><kbd>T</kbd> ${tr('gunsmith while dead')}</span></div>
+        <div class="foot">${touch
+          ? `<span>${tr('Touch controls')} · ${tr('Pause')}</span>`
+          : `<span><kbd>ESC</kbd> ${tr('pause')}</span><span><kbd>T</kbd> ${tr('gunsmith while dead')}</span>`}</div>
   `;
 }
 
@@ -122,13 +132,14 @@ export class Menu {
     this.el = h(`<div class="menu" id="menu" tabindex="-1">
       <div class="bgfx"></div>
       <div class="side">
-        ${sidebarHtml()}
+        ${sidebarHtml(!!game.input?.touchMode)}
       </div>
       <div class="main" id="menuMain" tabindex="0" aria-label="${tr('Menu details')}"></div>
     </div>`);
     document.body.appendChild(this.el);
     this.main = this.el.querySelector('#menuMain');
     this.inspectButton = this.el.querySelector('[data-act=inspect]');
+    this._touchSide = !!game.input?.touchMode;
     document.addEventListener('keydown', (e) => {
       if (!this.isOpen || this.el.inert || this.paused || this.page !== 'home' || document.hidden ||
           e.defaultPrevented || e.repeat || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -240,7 +251,7 @@ export class Menu {
     const status = this.el.querySelector('#menuSub');
     const button = this.el.querySelector(`[data-act="${act}"]`);
     const resuming = act === 'resume' || act === 'inspect';
-    const controlled = () => g.input.freeLook || document.pointerLockElement === g.canvas;
+    const controlled = () => g.input.touchMode || g.input.freeLook || document.pointerLockElement === g.canvas;
     let launch;
     try {
       status.textContent = tr('STARTING · ESC TO CANCEL');
@@ -305,10 +316,12 @@ export class Menu {
     if (NAV.some((entry) => entry.play && entry.act === act) || act === 'resume' || act === 'inspect') return this.play(act);
     if (act === 'language') {
       toggleLanguage();
-      this.el.querySelector('.side').innerHTML = sidebarHtml();
+      this.el.querySelector('.side').innerHTML = sidebarHtml(!!g.input?.touchMode);
       this.inspectButton = this.el.querySelector('[data-act=inspect]');
+      this._touchSide = !!g.input?.touchMode;
       this.main.setAttribute('aria-label', tr('Menu details'));
       g.hud?.refreshLanguage?.();
+      g.touch?.refreshLanguage?.();
       if (this.page === 'end') this.renderEnd();
       else this.open(this.paused, this.page);
       this.el.querySelector('[data-act=language]').focus({ preventScroll: true });
@@ -321,6 +334,25 @@ export class Menu {
       this.page = this.page === act && act !== 'home' ? 'home' : act;
       this.renderPage();
     }
+  }
+
+  /** Re-render touch-specific chrome after the overlay turns on/off (e.g. Settings toggle). */
+  refreshTouchMode() {
+    if (!this.el) return;
+    const touch = !!this.game?.input?.touchMode;
+    if (this._touchSide === touch) return;
+    this._touchSide = touch;
+    const side = this.el.querySelector('.side');
+    if (side) {
+      const top = side.scrollTop;
+      side.innerHTML = sidebarHtml(touch);
+      side.scrollTop = top;
+      this.inspectButton = this.el.querySelector('[data-act=inspect]');
+    }
+    const open = this.el.classList.contains('on');
+    if (open) this._updateInspectButton();
+    if (open && (this.page === 'controls' || this.page === 'home')) this.renderPage();
+    else this.el.querySelectorAll('nav .btn').forEach((b) => b.classList.toggle('sel', b.dataset.act === this.page));
   }
 
   renderPage() {
@@ -348,6 +380,7 @@ export class Menu {
   // ---------------------------------------------------------------- pages
   homeHtml() {
     const range = this.paused && this.game.mode?.range;
+    const touch = !!this.game?.input?.touchMode;
     const lo = this.s.loadout;
     const wcard = (id, slotLabel) => {
       const def = WEAPONS[id];
@@ -357,17 +390,38 @@ export class Menu {
     };
     const d = DIFFICULTY[this.s.botDifficulty]?.label ?? '';
     return `<div class="card hero"><h3>${tr('Loadout')}</h3><div class="loadout">${wcard(lo.primary, 'PRIMARY')}${wcard(lo.secondary, 'SECONDARY')}
-        <div class="wcard eq"><div class="slotlbl">${tr('LETHAL')}</div><div class="wn">${tr('Frag ×2')}</div><div class="wc">${zh ? '按住 G · 倒计时 3.2 秒' : 'Hold G to cook · 3.2s fuse'}</div>${range ? '' : `<div class="atts"><span>${tr('Killstreak · UAV at 4')}</span></div>`}</div></div></div>
+        <div class="wcard eq"><div class="slotlbl">${tr('LETHAL')}</div><div class="wn">${tr('Frag ×2')}</div><div class="wc">${touch ? (zh ? '按住手雷按钮 · 倒计时 3.2 秒' : 'Hold Frag to cook · 3.2s fuse') : (zh ? '按住 G · 倒计时 3.2 秒' : 'Hold G to cook · 3.2s fuse')}</div>${range ? '' : `<div class="atts"><span>${tr('Killstreak · UAV at 4')}</span></div>`}</div></div></div>
       <div class="card"><h3>${tr('Briefing')}</h3><div class="brief">
-        <div><b>${tr('Ironline Depot')}</b><span>${zh ? `按住 <kbd>M</kbd> 查看路线图。东侧货场可以走天桥，也可以从桥下穿过。` : `Hold <kbd>M</kbd> for the route map. In the east yard, cross the bridge or take the paths underneath.`}</span></div>
+        <div><b>${tr('Ironline Depot')}</b><span>${touch
+          ? (zh ? `点击顶部<kbd class="touch-key">地图</kbd>按钮查看路线图。东侧货场可以走天桥，也可以从桥下穿过。` : `Tap <kbd class="touch-key">Map</kbd> in the top bar for the route map. In the east yard, cross the bridge or take the paths underneath.`)
+          : (zh ? `按住 <kbd>M</kbd> 查看路线图。东侧货场可以走天桥，也可以从桥下穿过。` : `Hold <kbd>M</kbd> for the route map. In the east yard, cross the bridge or take the paths underneath.`)}</span></div>
         ${range
-          ? `<div><b>${tr('Shooting Range')}</b><span>${zh ? `命中得 50 分，靶心得 100 分，移动靶分数翻倍。按住 <kbd>Tab</kbd> 查看统计，按 <kbd>${esc(range.resetKey)}</kbd> 重新开始。` : `Hits score 50 points or 100 for a bullseye. Moving targets double the score. Hold <kbd>Tab</kbd> for stats or press <kbd>${esc(range.resetKey)}</kbd> to restart.`}</span></div>`
+          ? `<div><b>${tr('Shooting Range')}</b><span>${touch
+            ? (zh ? `命中得 50 分，靶心得 100 分，移动靶分数翻倍。点击顶部<kbd class="touch-key">记分板</kbd>查看统计，点击<kbd class="touch-key">重置靶场</kbd>重新开始。` : `Hits score 50 points or 100 for a bullseye. Moving targets double the score. Tap <kbd class="touch-key">Scoreboard</kbd> for stats or <kbd class="touch-key">Range Reset</kbd> to restart.`)
+            : (zh ? `命中得 50 分，靶心得 100 分，移动靶分数翻倍。按住 <kbd>Tab</kbd> 查看统计，按 <kbd>${esc(range.resetKey)}</kbd> 重新开始。` : `Hits score 50 points or 100 for a bullseye. Moving targets double the score. Hold <kbd>Tab</kbd> for stats or press <kbd>${esc(range.resetKey)}</kbd> to restart.`)}</span></div>`
           : `<div><b>${zh ? `电脑玩家 · ${esc(tr(d))}</b><span>团队模式为 ${this.s.botCount} 对 ${this.s.botCount}。电脑玩家会对声音作出反应，也会绕行和寻找掩护。` : `Bots · ${esc(d)}</b><span>Team modes are ${this.s.botCount}v${this.s.botCount}. Bots react to gunfire and footsteps, flank and take cover.`}</span></div>`}
-        <div><b>${tr('Movement')}</b><span>${zh ? `双击 <kbd>Shift</kbd> 加速冲刺。按 <kbd>C</kbd> 蹲下，冲刺时按可滑铲。按 <kbd>Z</kbd> 趴下，按 <kbd>Space</kbd> 翻越障碍。` : `Double-tap <kbd>Shift</kbd> to sprint faster. Press <kbd>C</kbd> to crouch or slide mid-sprint, <kbd>Z</kbd> to go prone and <kbd>Space</kbd> to vault a ledge.`}</span></div>
+        <div><b>${tr('Movement')}</b><span>${touch
+          ? (zh ? `推动<kbd class="touch-key">左摇杆</kbd>移动，双击前推可战术冲刺。冲刺时按<kbd class="touch-key">蹲下</kbd>滑铲，按<kbd class="touch-key">趴下</kbd>卧倒，按<kbd class="touch-key">跳跃</kbd>翻越障碍。` : `Drag the <kbd class="touch-key">Left stick</kbd> to move; double-push forward to tactical sprint. Tap <kbd class="touch-key">Crouch</kbd> to slide mid-sprint, <kbd class="touch-key">Prone</kbd> to go prone and <kbd class="touch-key">Jump</kbd> to vault a ledge.`)
+          : (zh ? `双击 <kbd>Shift</kbd> 加速冲刺。按 <kbd>C</kbd> 蹲下，冲刺时按可滑铲。按 <kbd>Z</kbd> 趴下，按 <kbd>Space</kbd> 翻越障碍。` : `Double-tap <kbd>Shift</kbd> to sprint faster. Press <kbd>C</kbd> to crouch or slide mid-sprint, <kbd>Z</kbd> to go prone and <kbd>Space</kbd> to vault a ledge.`)}</span></div>
       </div></div>`;
   }
 
   controlsHtml() {
+    if (this.game?.input?.touchMode) {
+      const row = (keys, text) => `<div class="krow"><span class="keys"><kbd class="touch-key">${tr(keys)}</kbd></span><span>${tr(text)}</span></div>`;
+      return `<div class="card"><h3>${tr('Touch controls')}</h3><div class="kgrid">
+        <div>${row('Left stick', 'Move · push past the ring to sprint · double-push for tactical sprint')}${row('Right side', 'Drag to look · optional gyro fine-tuning')}${row('Fire', 'Right fire button · enable Left fire for claw grip')}${row('ADS', 'Tap to aim · hold Breath while scoped')}${row('Zoom', 'Tap to switch 4× / 8× on variable scopes')}</div>
+        <div>${row('Jump', 'Jump · vault · mantle')}${row('Crouch', 'Crouch · slide while sprinting')}${row('Prone', 'Tap to go prone or get up')}${row('Reload', 'Reload (tactical keeps one chambered)')}${row('Mode', 'Change fire mode')}</div>
+        <div>${row('Lean L', 'Tap to lean left')}${row('Lean R', 'Tap to lean right')}${row('Primary', 'Switch primary / secondary')}${row('Melee', 'Melee · backstab kills')}${row('Frag', 'Hold to cook · release to throw')}${row('Laser', 'Toggle laser when equipped')}${row('Inspect', 'Inspect weapon · tap again to lower')}</div>
+      </div></div>
+      <div class="card"><h3>${tr('Field notes')}</h3><div class="notes">
+        ${zh ? `<p>拖动左侧摇杆移动，推过外圈或双击前推可冲刺。右侧滑动转动视角，可在设置中开启陀螺仪辅助。</p>
+        <p>按钮可在设置 → 触控中调整大小、透明度和左手开火。瞄具倍率、屏息、激光和手雷会按当前武器自动显示。</p>
+        <p>顶部菜单可暂停、查看地图、记分板和重置靶场。切到后台会自动暂停，回来后点击继续。</p>` : `<p>Drag the left stick to move. Push past the outer ring or double-push forward to sprint. Drag the right side to look; optional gyro fine-tuning is in Settings.</p>
+        <p>Buttons can be resized, faded or mirrored with Left fire in Settings. Zoom, breath, laser and frag controls appear only when the current weapon supports them.</p>
+        <p>The top bar pauses, opens the route map, scoreboard and range reset. Switching apps pauses the match; resume from the menu.</p>`}
+      </div></div>`;
+    }
     const k = (key, label) => `<div class="krow"><span class="keys">${key.split(' ').map((x) => x === '/' ? (zh ? '或' : 'or') : `<kbd>${['Mouse', 'LMB', 'RMB'].includes(x) ? tr(x) : x}</kbd>`).join('')}</span><span>${tr(label)}</span></div>`;
     return `<div class="card"><h3>${tr('Controls')}</h3><div class="kgrid">
       <div>${k('W A S D', 'Move')}${k('Mouse', 'Look')}${k('LMB', 'Fire')}${k('RMB', 'Aim down sights')}
@@ -429,6 +483,7 @@ export class Menu {
       ${range('sharpness', 'Sharpness', 0, 1, 0.05, (v) => Math.round(v * 100) + '%')}
       <label>${tr('Render resolution')}</label><span class="val resinfo" data-resinfo>${this.resInfo()}</span><span></span>
       ${range('renderScale', 'Render scale (FSR&nbsp;off&nbsp;only)', 0.5, 1, 0.05, (v) => Math.round(v * 100) + '%')}
+      ${sel('targetFps', 'Target FPS', [[30, '30'], [60, '60'], [0, 'Unlimited']])}
       ${check('fpsCounter', 'Show FPS')}${check('dynamicRes', 'Dynamic resolution', 'On for Dynamic')}${check('adaptiveQuality', 'Adaptive quality', 'Requires Auto')}${check('reduceMotion', 'Reduce camera motion')}
       ${this.game.renderer?.gpuTimer?.available ? check('gpuSampling', 'Sample GPU time', 'Include in local reports') : ''}
       <label>${tr('Graphics benchmark')}</label><div class="seg">${this.game.started
@@ -445,6 +500,16 @@ export class Menu {
       <label>${tr('Crosshair colour')}</label><div class="swatches">${['#ffffff', '#7dff6a', '#3fe0ff', '#ffd23f', '#ff4df0'].map((c) => `<button class="${s.crosshairColor === c ? 'on' : ''}" data-color="${c}" style="--c:${c}"></button>`).join('')}</div><span></span>
     </div></div>
     <div class="card"><h3>${tr('Audio')}</h3><div class="opts">${range('volume', 'Master volume', 0, 1, 0.01, (v) => Math.round(v * 100))}</div></div>
+    <div class="card"><h3>${tr('Touch controls')}</h3><div class="opts">
+      ${sel('touchControls', 'Touch controls', [['auto', 'Auto'], ['on', 'On'], ['off', 'Off']], s.touchControls === false ? 'off' : s.touchControls === true ? 'on' : 'auto')}
+      ${range('touchButtonScale', 'Button scale', 0.7, 1.4, 0.05, (v) => Math.round(v * 100) + '%')}
+      ${range('touchOpacity', 'Button opacity', 0.25, 1, 0.05, (v) => Math.round(v * 100) + '%')}
+      ${check('touchLeftFire', 'Left fire button', 'Claw grip')}
+      ${sel('touchAimAssist', 'Aim assist', [['off', 'Off'], ['low', 'Low'], ['med', 'Med']])}
+      ${check('touchGyro', 'Gyro aim', 'Tilt to fine-tune look')}
+      ${check('haptics', 'Haptics')}
+      <button type="button" class="touch-reset" data-touch-reset>${tr('Reset touch defaults')}</button><span></span>
+    </div></div>
     <div class="card"><h3>${tr('Match')}</h3><div class="opts">
       ${sel('botDifficulty', 'Bot difficulty', Object.entries(DIFFICULTY).map(([k, d]) => [k, d.label]))}
       ${range('botCount', 'Team size', 1, 8, 1)}
@@ -588,10 +653,28 @@ export class Menu {
         s[key] = v;
         if (el.type === 'range') el.style.setProperty('--p', `${((v - el.min) / (el.max - el.min)) * 100}%`);
         const lbl = m.querySelector(`[data-val="${key}"]`);
-        if (lbl) lbl.textContent = key === 'volume' ? Math.round(v * 100) : key === 'renderScale' || key === 'sharpness' ? Math.round(v * 100) + '%' : v;
+        if (lbl) lbl.textContent = key === 'volume' || ['renderScale', 'sharpness', 'touchButtonScale', 'touchOpacity'].includes(key)
+          ? Math.round(v * 100) + (key === 'volume' ? '' : '%') : v;
         if (key === 'volume') g.audio.setVolume(v);
         if (key === 'adaptiveQuality' && !v) s.adaptiveLevel = 0;
+        if (key === 'targetFps') { g.adaptive?.reset?.(); g.renderer.applySettings(); }
         if (['renderScale', 'sharpness', 'dynamicRes', 'adaptiveQuality'].includes(key)) { g.renderer.applySettings(); refreshRes(); }
+        if (['touchControls', 'touchButtonScale', 'touchOpacity', 'touchLeftFire', 'touchAimAssist', 'touchGyro', 'haptics'].includes(key)) {
+          g.touch?.applySettings?.();
+          g.syncTouchControls?.();
+          if (key === 'touchGyro') {
+            if (v) {
+              Promise.resolve(g.touch?.setGyro?.(true)).then((ok) => {
+                if (ok === false) {
+                  s.touchGyro = false;
+                  const box = m.querySelector('[data-set="touchGyro"]');
+                  if (box) box.checked = false;
+                  saveSettings(s);
+                }
+              }).catch(() => {});
+            } else g.touch?.setGyro?.(false);
+          }
+        }
         if (el.type === 'checkbox') g.audio.ui('click');
         saveSettings(s);
       });
@@ -607,7 +690,9 @@ export class Menu {
         g.adaptive?.reset();
         if (s.upscalingAuto !== false) s.upscaling = PRESET_UPSCALING[s.quality];
       } else {
-        s[key] = el.dataset.v;
+        if (key === 'touchControls') s.touchControls = el.dataset.v === 'auto' ? null : el.dataset.v === 'on';
+        else if (key === 'targetFps') s.targetFps = Number(el.dataset.v);
+        else s[key] = el.dataset.v;
         if (key === 'scopeMode') g.applyScopeMode();
         if (key === 'upscaling') s.upscalingAuto = false;
         if (key === 'renderBudget') {
@@ -615,6 +700,11 @@ export class Menu {
           g.adaptive?.reset();
           g.renderer.dynScale = 1;
           g.renderer.resetFrameTiming?.();
+        }
+        if (key === 'targetFps') { g.adaptive?.reset?.(); g.renderer.applySettings(); }
+        if (key === 'touchControls' || key === 'touchAimAssist') {
+          g.touch?.applySettings?.();
+          g.syncTouchControls?.();
         }
       }
       el.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === el));
@@ -627,6 +717,17 @@ export class Menu {
       g.audio.ui('click');
       saveSettings(s);
     }));
+    m.querySelector('[data-touch-reset]')?.addEventListener('click', () => {
+      Object.assign(s, {
+        touchControls: null, touchButtonScale: 1, touchOpacity: 0.88, touchLeftFire: false,
+        touchAimAssist: 'low', touchGyro: false, haptics: true,
+      });
+      g.audio?.ui?.('click');
+      saveSettings(s);
+      g.syncTouchControls?.();
+      g.touch?.applySettings?.();
+      if (this.page === 'settings' || this.page === 'controls') this.renderPage();
+    });
     m.querySelector('[data-bench]')?.addEventListener('click', () => {
       if (g.started) return;
       g.audio.ui('click');

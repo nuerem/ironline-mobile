@@ -9,7 +9,7 @@ export class BootCompileTimeout extends Error {
 // compileAsync starts a private polling loop which cannot be cancelled.
 // Wait for every live program, including both sides of transparent materials
 // and variants no longer referenced by a material's currentProgram.
-export async function bootCompile(r, submit, current = () => true) {
+export async function bootCompile(r, submit, current = () => true, onProgress = null) {
   const epoch = r.info, gl = r.getContext(), canvas = r.domElement, page = globalThis.document;
   const active = () => r.info === epoch && current() && !gl.isContextLost?.();
   if (!active()) return false;
@@ -18,6 +18,14 @@ export async function bootCompile(r, submit, current = () => true) {
 
   const parallel = r.extensions.has('KHR_parallel_shader_compile');
   let remaining = 60000, start = page?.hidden ? null : performance.now();
+  let reported = -1;
+  const report = (value) => {
+    if (!onProgress) return;
+    const v = Math.max(0, Math.min(1, value));
+    if (v === reported) return;
+    reported = v;
+    try { onProgress(v); } catch { /* a progress observer must never break compilation */ }
+  };
   return new Promise((resolve, reject) => {
     let timer, done = false;
     function finish(settle, value) {
@@ -35,9 +43,16 @@ export async function bootCompile(r, submit, current = () => true) {
         // isReady reads only COMPLETION_STATUS_KHR, and caches success.
         // A destroyed program has no handle and must never be queried.
         let ready = true;
-        if (parallel) for (const p of epoch.programs) {
-          if (p.program && !p.isReady()) ready = false;
-        }
+        if (parallel) {
+          let pending = 0, complete = 0;
+          for (const p of epoch.programs) {
+            if (!p.program) continue;
+            pending++;
+            if (p.isReady()) complete++;
+            else ready = false;
+          }
+          report(pending ? complete / pending : 1);
+        } else report(1);
         if (ready) return finish(resolve, true);
         // Hidden tabs can still finish loading. Only visible waits count.
         if (start === null) {

@@ -867,3 +867,226 @@ html:lang(zh-CN) #depotMap .dm-title strong { font-size: clamp(20px, 1.8vw, 28px
   grid-column: 1 / -1; color: var(--dim); font: 500 14px/1.45 var(--font);
   margin-top: -4px; overflow-wrap: anywhere;
 }
+
+/* =====================================================================================
+   MOBILE / TOUCH SUPPORT
+   Scoped so desktop pointers keep the existing HUD and menu geometry.
+   ===================================================================================== */
+html, body {
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+input, textarea { user-select: text; -webkit-user-select: text; }
+canvas#game, #hud, #loading { touch-action: none; }
+#loading {
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+.menu {
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+.menu .side, .menu .main {
+  min-height: 0;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+
+/* Touch-aware keycaps and the Reset touch defaults action. */
+kbd.touch-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 2px 6px;
+  margin: 0;
+  border: 1px solid rgba(255, 200, 61, 0.65);
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  font: 700 11px/1.25 var(--font);
+  letter-spacing: 0.06em;
+  color: var(--gold2);
+  background: rgba(255, 200, 61, 0.12);
+  text-align: center;
+  white-space: nowrap;
+}
+#ammo .equip kbd.touch-key,
+#ammo .inspect kbd.touch-key,
+#ammo .equip > kbd.touch-key,
+#hud.range #score kbd.touch-key,
+#scoreboard .sbfoot kbd.touch-key {
+  min-width: 0;
+  padding: 2px 6px;
+  font: 700 11px/1.25 var(--font);
+  letter-spacing: 0.06em;
+  color: var(--gold2);
+}
+#ammo .equip > kbd.touch-key { margin: 0; }
+#ammo .inspect kbd.touch-key { margin: 0 4px 0 0; }
+#hud.range #score kbd.touch-key { margin: 0 4px 0 0; }
+#scoreboard .sbfoot kbd.touch-key { margin: 0 4px 0 0; }
+.menu .krow kbd.touch-key { margin: 0; }
+.menu .brief kbd.touch-key { margin: 0 2px; }
+
+.menu .touch-reset {
+  pointer-events: auto;
+  cursor: pointer;
+  grid-column: 1 / -1;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: max(36px, var(--tc-min, 0px));
+  padding: 8px 16px;
+  border: 1px solid rgba(255, 200, 61, 0.55);
+  background: rgba(255, 200, 61, 0.1);
+  color: var(--gold2);
+  font: 700 12px var(--font);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  clip-path: var(--cut-s);
+  -webkit-appearance: none;
+  appearance: none;
+  touch-action: manipulation;
+}
+.menu .touch-reset:is(:hover, :focus-visible) { background: var(--gold); color: #14100a; }
+
+/* Coarse pointers and explicit touch mode share the 44px target sizing. */
+@media (pointer: coarse) {
+  html { --tc-min: 44px; --tc-att-display: flex; --tc-btn-align: center; }
+}
+html.touch-mode { --tc-min: 44px; --tc-att-display: flex; --tc-btn-align: center; }
+
+.menu button { min-height: var(--tc-min, auto); touch-action: manipulation; }
+.menu .language,
+.menu .seg button,
+.menu .wbtn,
+.menu .swatches button { min-width: var(--tc-min, auto); }
+.menu .language { min-height: var(--tc-min, auto); touch-action: manipulation; }
+.menu .tog { width: max(44px, var(--tc-min, 0px)); height: max(20px, var(--tc-min, 0px)); touch-action: manipulation; }
+.menu .tog input { touch-action: manipulation; }
+.menu .tog i { top: calc((100% - 20px) / 2); bottom: auto; height: 20px; }
+.menu .tog span { top: calc((100% - 20px) / 2); }
+.menu .swatches button { width: max(28px, var(--tc-min, 0px)); height: max(22px, var(--tc-min, 0px)); }
+.menu .att { display: var(--tc-att-display, block); align-items: center; }
+.menu .btn { align-content: var(--tc-btn-align, normal); }
+.menu .rng input { height: max(18px, var(--tc-min, 0px)); touch-action: pan-y; }
+html.touch-mode .menu .btn.inspect { grid-template-columns: auto minmax(0, 1fr); column-gap: 6px; }
+@media (pointer: coarse) {
+  .menu .btn.inspect { grid-template-columns: auto minmax(0, 1fr); column-gap: 6px; }
+}
+
+/* Touch-mode HUD: keep the top strip clear of the touch bar and respect cutouts. */
+html.touch-mode #hud #top { top: calc(env(safe-area-inset-top, 0px) + 58px); }
+html.touch-mode #hud #minimap {
+  left: calc(env(safe-area-inset-left, 0px) + 32px);
+  top: calc(env(safe-area-inset-top, 0px) + 58px);
+}
+html.touch-mode #hud #killfeed {
+  right: calc(env(safe-area-inset-right, 0px) + 32px);
+  top: calc(env(safe-area-inset-top, 0px) + 58px);
+}
+html.touch-mode #hud #health {
+  left: calc(env(safe-area-inset-left, 0px) + 40px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 36px);
+}
+html.touch-mode #hud #ammo {
+  right: calc(env(safe-area-inset-right, 0px) + 40px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 34px);
+}
+html.touch-mode #hud #death { bottom: calc(env(safe-area-inset-bottom, 0px) + 15%); }
+html.touch-mode #hud #scoreboard {
+  max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+}
+
+@media (max-width: 1000px), (max-height: 640px) {
+  html.touch-mode #hud #minimap {
+    left: calc(env(safe-area-inset-left, 0px) + 22px);
+    top: calc(env(safe-area-inset-top, 0px) + 58px);
+  }
+  html.touch-mode #hud #killfeed { right: calc(env(safe-area-inset-right, 0px) + 20px); }
+  html.touch-mode #hud #health {
+    left: calc(env(safe-area-inset-left, 0px) + 24px);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 22px);
+  }
+  html.touch-mode #hud #ammo { right: calc(env(safe-area-inset-right, 0px) + 24px); }
+}
+@media (max-width: 640px) {
+  html.touch-mode #hud #minimap {
+    left: calc(env(safe-area-inset-left, 0px) + 12px);
+    top: calc(env(safe-area-inset-top, 0px) + 58px);
+  }
+  html.touch-mode #hud #killfeed { right: calc(env(safe-area-inset-right, 0px) + 8px); }
+}
+@media (max-width: 380px) {
+  html.touch-mode #hud #minimap { left: calc(env(safe-area-inset-left, 0px) + 6px); }
+}
+@media (max-width: 520px), (max-height: 350px) {
+  html.touch-mode #hud #health {
+    left: calc(env(safe-area-inset-left, 0px) + 12px);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
+  }
+  html.touch-mode #hud #ammo { right: calc(env(safe-area-inset-right, 0px) + 12px); }
+}
+
+/* Raise inventory above the on-screen action cluster; TouchControls sets the clearance. */
+html.touch-mode #hud #ammo {
+  bottom: calc(env(safe-area-inset-bottom, 0px) + var(--tc-cluster-clear, 168px));
+}
+html.touch-mode #hud #fps {
+  left: calc(env(safe-area-inset-left, 0px) + 10px);
+  right: auto;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 4px);
+}
+/* Narrow portrait: the 6-column cluster spans nearly the whole width, so keep vitals above it. */
+@media (orientation: portrait) and (max-width: 600px) {
+  html.touch-mode #hud #health {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + var(--tc-cluster-clear, 168px));
+  }
+}
+/* Short landscape phones: shrink minimap / ammo and keep transient feed clear of the bar. */
+@media (orientation: landscape) and (max-height: 460px) {
+  html.touch-mode #hud #top { top: calc(env(safe-area-inset-top, 0px) + 54px); }
+  html.touch-mode #hud #minimap {
+    --map-size: 96px;
+    width: 96px;
+    height: 96px;
+    top: calc(env(safe-area-inset-top, 0px) + 54px);
+  }
+  html.touch-mode #hud #minimap .north::after { top: calc(var(--map-size) / -2 + 4px); }
+  html.touch-mode #hud #killfeed {
+    top: calc(env(safe-area-inset-top, 0px) + 54px);
+    right: calc(env(safe-area-inset-right, 0px) + 16px);
+    max-width: calc(50vw - 150px);
+  }
+  html.touch-mode #hud #killfeed .row:nth-child(n+2) { display: none; }
+}
+@media (orientation: landscape) and (max-height: 350px) {
+  html.touch-mode #hud #killfeed { display: none; }
+  html.touch-mode #hud #minimap { --map-size: 76px; width: 76px; height: 76px; }
+  html.touch-mode #hud #health, html.touch-mode #hud #ammo { width: min(40vw, 160px); }
+  html.touch-mode #hud #health .hp { min-width: 32px; font-size: 24px; }
+  html.touch-mode #hud #ammo .weapon, html.touch-mode #hud #ammo .mode { font-size: 9px; }
+  html.touch-mode #hud #ammo .mag { font-size: 28px; }
+  html.touch-mode #hud #ammo .reserve { font-size: 14px; }
+  html.touch-mode #hud #ammo .bullets { display: none; }
+  html.touch-mode #hud #ammo .equip { margin-top: 3px; }
+}
+@media (orientation: landscape) and (max-height: 240px) {
+  html.touch-mode #hud #minimap { display: none; }
+}
+
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 520px) {
+  .menu .side,
+  .menu .main {
+    padding-top: max(8px, env(safe-area-inset-top, 0px));
+    padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  }
+  .menu .sub { margin-block: 4px 6px; }
+  .menu .profile { margin-top: 8px; }
+}
