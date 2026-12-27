@@ -1,4 +1,10 @@
 import { defineConfig } from 'vite';
+import { readFileSync } from 'node:fs';
+
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+const appVersion = process.env.APP_VERSION_NAME || pkg.version;
+const appBuildNumber = Number(process.env.APP_VERSION_CODE || 0);
+const appBuild = Number.isSafeInteger(appBuildNumber) && appBuildNumber > 0 ? appBuildNumber : 0;
 
 // Perf (docs/PERF.md): vendor code is split into separately cacheable chunks that download in parallel
 // (three / post FX / physics+nav); game code stays small so most edits only invalidate one chunk.
@@ -12,6 +18,10 @@ const VENDOR = [
 
 export default defineConfig({
   base: './',
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+    __APP_BUILD__: JSON.stringify(appBuild),
+  },
   server: { port: 5173, hmr: process.env.NO_HMR ? false : true, watch: process.env.NO_HMR ? { ignored: ['**/*'] } : undefined },
   build: {
     target: 'es2022', chunkSizeWarningLimit: 4000, assetsInlineLimit: 0,

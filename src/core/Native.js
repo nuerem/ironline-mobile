@@ -69,6 +69,13 @@ export class NativeBridge {
   onPause(fn) { if (typeof fn === 'function') this._listeners.pause.add(fn); return () => this._listeners.pause.delete(fn); }
   onResume(fn) { if (typeof fn === 'function') this._listeners.resume.add(fn); return () => this._listeners.resume.delete(fn); }
 
+  /** Native package versionName/versionCode from @capacitor/app, or null on the web. */
+  async appInfo() {
+    if (!this.native) return null;
+    try { return await this.plugins.app?.App?.getInfo?.() ?? null; }
+    catch { return null; }
+  }
+
   _emit(kind) {
     if (kind === 'pause' && !this._active) return;
     if (kind === 'resume' && this._active) return;

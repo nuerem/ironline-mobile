@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-apk-${{ github.ref }}
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build-apk:
-    name: Test, build web bundle and Android debug APK
+    name: Test, build and publish Call of Forces Android release
     runs-on: ubuntu-latest
     env:
       CI: true
@@ -43,6 +43,9 @@ jobs:
           # The action's legacy default requests the retired "tools" package.
           packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
 
+      - name: Resolve app version
+        run: node tools/mobile/release-version.mjs >> "$GITHUB_ENV"
+
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
@@ -66,12 +69,39 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Patch Android manifest, themes and immersive landscape activity
+      - name: Patch Android manifest, themes, version and release signing
         run: node tools/mobile/patch-android.mjs
 
-      - name: Assemble debug APK
+      - name: Decode the persistent release keystore
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Android release signing secrets are missing. Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD."
+            exit 1
+          fi
+          KEYSTORE="$RUNNER_TEMP/callofforces-release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          echo "ANDROID_KEYSTORE_FILE=$KEYSTORE" >> "$GITHUB_ENV"
+
+      - name: Assemble debug and signed release APKs
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleDebug assembleRelease --no-daemon
+
+      - name: Verify signed release APK
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          test -f "$APK"
+          APKSIGNER="$(command -v apksigner || true)"
+          if [ -z "$APKSIGNER" ]; then
+            APKSIGNER="$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}/build-tools" -path '*/build-tools/*/apksigner' -type f | sort -V | tail -n1)"
+          fi
+          test -n "$APKSIGNER"
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+
+      - name: Prepare release artifacts
+        run: |
+          mkdir -p release
+          cp android/app/build/outputs/apk/release/app-release.apk release/CallOfForces-Mobile.apk
+          sha256sum release/CallOfForces-Mobile.apk > release/CallOfForces-Mobile.apk.sha256
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
@@ -81,26 +111,40 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Decode optional release keystore
-        if: ${{ env.ANDROID_KEYSTORE_BASE64 != '' }}
-        run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/callofforces-release.keystore"
-
-      - name: Assemble optional signed release APK
-        if: ${{ env.ANDROID_KEYSTORE_BASE64 != '' }}
-        working-directory: android
-        run: |
-          ./gradlew assembleRelease --no-daemon \
-            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/callofforces-release.keystore" \
-            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
-            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
-            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
-
-      - name: Upload optional signed release APK
-        if: ${{ env.ANDROID_KEYSTORE_BASE64 != '' }}
+      - name: Upload signed release APK
         uses: actions/upload-artifact@v4
         with:
           name: CallOfForces-Mobile-release-apk
-          path: android/app/build/outputs/apk/release/app-release.apk
+          path: |
+            release/CallOfForces-Mobile.apk
+            release/CallOfForces-Mobile.apk.sha256
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish signed GitHub release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          TAG="$APP_RELEASE_TAG"
+          APK="release/CallOfForces-Mobile.apk"
+          SUM="release/CallOfForces-Mobile.apk.sha256"
+          SHA="$(awk '{print $1}' "$SUM")"
+          cat > release-notes.md <<EOF
+          ## Call of Forces ${APP_VERSION_NAME}
+
+          Android build ${APP_VERSION_CODE} · commit ${GITHUB_SHA}
+
+          This APK is signed with the same Call of Forces release key as earlier builds, so Android can install it directly over an existing Call of Forces installation. Builds that include the update notifier check for newer releases and show a notice in the main menu with a download link.
+
+          **Download:** \`CallOfForces-Mobile.apk\`
+          **SHA-256:** \`${SHA}\`
+          EOF
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" "$SUM" --repo "$REPO" --clobber
+            gh release edit "$TAG" --repo "$REPO" --title "Call of Forces ${APP_VERSION_NAME}" --notes-file release-notes.md --latest
+          else
+            gh release create "$TAG" "$APK" "$SUM" --repo "$REPO" --target "$GITHUB_SHA" --title "Call of Forces ${APP_VERSION_NAME}" --notes-file release-notes.md --latest
+          fi

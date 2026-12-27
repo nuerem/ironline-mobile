@@ -529,6 +529,56 @@ kbd { display: inline-block; min-width: 20px; padding: 0 5px; margin-right: 6px;
 /* Home */
 .menu .main > .lobby { max-width: 1180px; }
 .lobby { display: flex; flex-direction: column; gap: 12px; }
+.update-slot:empty { display: none; }
+
+/* GitHub release update notice and Settings → Updates panel. */
+.update-banner {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 12px 10px 14px;
+  background: linear-gradient(100deg, rgba(74, 42, 132, 0.9), rgba(25, 16, 48, 0.92));
+  border: 1px solid rgba(255, 200, 61, 0.48);
+  box-shadow: inset 3px 0 0 var(--gold), 0 10px 24px rgba(0, 0, 0, 0.28);
+  clip-path: var(--cut-s);
+}
+.update-badge {
+  width: 28px; height: 28px; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 50%; background: rgba(255, 200, 61, 0.14); box-shadow: inset 0 0 0 1px rgba(255, 200, 61, 0.56);
+}
+.update-badge i {
+  display: block; width: 0; height: 0; margin-top: -2px;
+  border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 8px solid var(--gold);
+  filter: drop-shadow(0 0 4px rgba(255, 200, 61, 0.7));
+}
+.update-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.update-copy b { font: 700 13px var(--font); letter-spacing: 0.16em; color: var(--gold2); text-transform: uppercase; }
+.update-copy small { font: 600 12px/1.35 var(--font); letter-spacing: 0.04em; color: rgba(238, 242, 245, 0.78); }
+.update-get, .update-check {
+  pointer-events: auto; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  border: none; clip-path: var(--cut-s); padding: 9px 14px;
+  background: linear-gradient(180deg, #ffe27a, #ffc83d 55%, #f0a81e);
+  color: #171006; font: 700 12px var(--font); letter-spacing: 0.14em; text-transform: uppercase;
+  text-decoration: none; white-space: nowrap; transition: filter 0.15s, transform 0.15s var(--ease);
+  -webkit-appearance: none; appearance: none;
+}
+.update-get:is(:hover, :focus-visible), .update-check:is(:hover, :focus-visible) {
+  filter: brightness(1.08); transform: translateY(-1px); outline: none;
+}
+.update-get:focus-visible, .update-check:focus-visible { box-shadow: 0 0 0 2px #fff; }
+.update-check:disabled { opacity: 0.55; cursor: wait; transform: none; }
+.update-later {
+  pointer-events: auto; cursor: pointer; border: 1px solid rgba(196, 181, 253, 0.28);
+  background: rgba(10, 7, 21, 0.35); color: var(--dim);
+  font: 700 11px var(--font); letter-spacing: 0.14em; text-transform: uppercase; padding: 8px 10px;
+  -webkit-appearance: none; appearance: none;
+}
+.update-later:is(:hover, :focus-visible) { color: var(--fg); border-color: rgba(196, 181, 253, 0.55); outline: none; }
+.update-get[hidden] { display: none; }
+.update-panel { display: flex; flex-direction: column; gap: 12px; }
+.update-facts { display: grid; grid-template-columns: minmax(120px, 180px) 1fr; gap: 7px 14px; align-items: baseline; }
+.update-facts span { font: 700 11px var(--font); letter-spacing: 0.18em; color: var(--dim); text-transform: uppercase; }
+.update-facts b { font: 600 18px var(--font2); letter-spacing: 0.04em; color: var(--fg); }
+.update-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
+.update-status { flex: 1 1 200px; }
 
 /* Reference-style dark lobby hero with a deploy button and rank card. */
 .lobby-hero {
@@ -965,6 +1015,11 @@ kbd { display: inline-block; min-width: 20px; padding: 0 5px; margin-right: 6px;
   .lobby-dock { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .lobby-grid .card { padding: 12px 12px 12px; }
   .mode-desc { letter-spacing: 0.04em; }
+  .update-banner { flex-wrap: wrap; gap: 8px; }
+  .update-copy { flex-basis: calc(100% - 44px); }
+  .update-banner .update-get { flex: 1; }
+  .update-facts { grid-template-columns: 1fr; gap: 2px; }
+  .update-facts b { margin-bottom: 6px; }
 }
 @media (max-width: 500px) and (min-height: 480px) {
   .menu { flex-direction: column; }

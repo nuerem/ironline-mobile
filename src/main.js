@@ -46,7 +46,7 @@ loading.querySelector('.tip').textContent = 'TIP · ' + tips[(Math.random() * ti
 
 const game = new Game(canvas, settings);
 window.__game = game; // debugging / automated playtests
-initNative();
+const nativeReady = initNative();
 
 async function boot() {
   let last, timing = null;
@@ -131,6 +131,8 @@ async function boot() {
   menu = new Menu(game);
   game.menu = menu;
   menu.open(false);
+  // Check GitHub Releases once per launch after the native bridge knows the installed build.
+  nativeReady.finally(() => { if (menu?.checkForUpdate) menu.checkForUpdate().catch(() => {}); });
 
   game.onMatchEnd = (result) => {
     game.paused = true;

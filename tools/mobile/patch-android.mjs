@@ -97,3 +97,48 @@ styles = styles.replace(/(<style name="AppTheme\.NoActionBarLaunch"[^>]*>)([\s\S
   return open + body + extra + '\n    ' + close;
 });
 fs.writeFileSync(stylesPath, styles);
+
+// Stamp the CI version and a persistent release signing config into the generated module.
+const buildGradlePath = path.join(root, 'app/build.gradle');
+let buildGradle = fs.readFileSync(buildGradlePath, 'utf8');
+const appVersionName = process.env.APP_VERSION_NAME || '1.0.0';
+const appVersionCode = process.env.APP_VERSION_CODE || '1';
+if (!/^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/.test(appVersionName)) {
+  throw new Error(`Invalid APP_VERSION_NAME: ${appVersionName}`);
+}
+if (!/^[1-9]\d{0,8}$/.test(appVersionCode)) {
+  throw new Error(`Invalid APP_VERSION_CODE: ${appVersionCode}`);
+}
+if (!/versionCode\s+\d+/.test(buildGradle)) throw new Error('app/build.gradle has no versionCode');
+if (!/versionName\s+"[^"]*"/.test(buildGradle)) throw new Error('app/build.gradle has no versionName');
+buildGradle = buildGradle
+  .replace(/versionCode\s+\d+/, `versionCode ${appVersionCode}`)
+  .replace(/versionName\s+"[^"]*"/, `versionName "${appVersionName}"`);
+if (!/signingConfigs\s*\{/.test(buildGradle)) {
+  if (!/android\s*\{/.test(buildGradle)) throw new Error('app/build.gradle has no android block');
+  const signing = `    signingConfigs {
+        release {
+            if (System.getenv("ANDROID_KEYSTORE_FILE")) {
+                storeFile file(System.getenv("ANDROID_KEYSTORE_FILE"))
+                storeType "PKCS12"
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+`;
+  buildGradle = buildGradle.replace(/android\s*\{/, (match) => `${match}\n${signing}`);
+}
+if (!/signingConfig\s+signingConfigs\.release/.test(buildGradle)) {
+  let patchedRelease = false;
+  buildGradle = buildGradle.replace(/(buildTypes\s*\{\s*release\s*\{)/, (match) => {
+    patchedRelease = true;
+    return `${match}
+            if (System.getenv("ANDROID_KEYSTORE_FILE")) {
+                signingConfig signingConfigs.release
+            }`;
+  });
+  if (!patchedRelease) throw new Error('app/build.gradle has no release buildType');
+}
+fs.writeFileSync(buildGradlePath, buildGradle);

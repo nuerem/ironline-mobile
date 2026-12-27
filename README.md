@@ -193,6 +193,32 @@ Defaults (`src/core/Input.js`; also listed in the in-game *Controls* page).
 
 Settings, loadout and career XP are stored in `localStorage` (`ironline.settings`).
 
+## Android releases & updates
+
+Every push to `main` runs **Build Android APK** on GitHub Actions. After tests and the web build pass, the
+workflow stamps a monotonically increasing Android version (`versionName` `<major>.<minor>.<run_number>`,
+currently `1.0.<run_number>`; `versionCode` = run number), builds the Capacitor shell, signs the release APK with the repository's
+persistent release key, and publishes a GitHub Release tagged `v<versionName>` with:
+
+- `CallOfForces-Mobile.apk` — installable signed release APK
+- `CallOfForces-Mobile.apk.sha256` — checksum
+
+Download the APK from [Releases](https://github.com/nuerem/ironline-mobile/releases/latest). Install it over
+an existing Call of Forces installation; Android accepts the update only when every release is signed with
+the same key. Debug APK artifacts from the workflow use the throwaway debug key, so uninstall a debug build
+before moving to release builds.
+
+**Update notice:** release builds check the latest GitHub Release at launch (and from
+**Settings → Updates → Check for updates**). When the release build number is newer than the installed
+`versionCode`, the main menu shows an **Update available** banner with a **Download APK** link. **Later**
+dismisses that build's notice; a newer release shows it again. Development builds from `npm run dev` have no
+baked build number and skip the automatic check.
+
+Release signing uses four GitHub Actions secrets: `ANDROID_KEYSTORE_BASE64` (base64 of the PKCS12 keystore),
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. Keep a private backup of the
+keystore and password: changing the key means existing installs cannot update in place and must be
+uninstalled/reinstalled.
+
 ## Code map
 
 ```

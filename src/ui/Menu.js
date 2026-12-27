@@ -1,5 +1,9 @@
 import { tr } from './i18n.js';
 import { TOUCH_LAYOUT_MAPS, cloneTouchLayout, resolveTouchLayout, sanitizeTouchLayoutCustom } from './touchLayout.js';
+import { nativeBridge } from '../core/Native.js';
+import {
+  UPDATE_APK_URL, UPDATE_DISMISS_KEY, bakedAppVersion, checkForUpdate, currentAppVersion,
+} from '../core/Updates.js';
 import { WEAPONS, ATTACHMENTS, SLOTS, PRIMARY_LIST, SECONDARY_LIST, computeStats, bodyTTK } from '../game/weapons/WeaponDefs.js';
 import { DIFFICULTY } from '../game/bots/Bot.js';
 import { MEDALS, medalSvg } from './HUD.js';
@@ -175,7 +179,13 @@ export class Menu {
     });
     this.el.addEventListener('click', (e) => {
       const b = e.target.closest('[data-act]');
-      if (!b) return;
+      if (!b) {
+        if (e.target.closest('[data-update-dismiss]')) {
+          try { game.audio?.ui?.('click'); } catch { /* Audio can be unavailable before a gesture. */ }
+          this.dismissUpdate();
+        }
+        return;
+      }
       // Some embedded browsers disable Web Audio. Keep the button functional.
       try {
         game.audio.init(); game.audio.resume();
@@ -191,7 +201,131 @@ export class Menu {
     });
     this.page = 'home';
     this.lobbyMode = 'tdm';
+    this.update = {
+      current: bakedAppVersion(), latest: null, available: null,
+      checking: false, checked: false, failed: false,
+      dismissed: this._readDismissedUpdate(),
+    };
+    this._updateCheck = null;
     this.renderPage();
+  }
+
+  _readDismissedUpdate() {
+    try {
+      const value = Number(globalThis.localStorage?.getItem(UPDATE_DISMISS_KEY));
+      return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+    } catch { return 0; }
+  }
+
+  // Older unit fixtures build a bare Menu prototype; give them safe, empty update state.
+  _updateState() {
+    if (!this.update) {
+      this.update = {
+        current: bakedAppVersion(), latest: null, available: null,
+        checking: false, checked: false, failed: false,
+        dismissed: this._readDismissedUpdate(),
+      };
+    }
+    return this.update;
+  }
+
+  updateVersionLabel() {
+    const { version, build } = this._updateState().current;
+    return `v${version}${build > 0 ? ` · build ${build}` : ''}`;
+  }
+
+  updateLatestLabel() {
+    const u = this._updateState();
+    if (u.latest) return `v${u.latest.versionName} · build ${u.latest.build}`;
+    return u.checked ? tr('Up to date') : tr('Not checked');
+  }
+
+  updateStatusText() {
+    const u = this._updateState();
+    if (u.checking) return tr('Checking for updates...');
+    if (u.failed) return tr('Could not reach the release server. Try again.');
+    if (u.available) return `${tr('Update available')} · v${u.available.versionName}`;
+    if (u.checked) return u.current.build > 0
+      ? tr('You are running the latest version.')
+      : `${tr('Latest release')} · v${u.latest?.versionName || ''} · ${tr('install a signed release build to receive update notices.')}`;
+    if (!(u.current.build > 0)) return tr('Update checks run in installed release builds.');
+    return tr('Not checked yet.');
+  }
+
+  updateBannerHtml() {
+    const state = this._updateState();
+    const update = state.available;
+    if (!update || update.build === state.dismissed) return '';
+    return `<div class="update-banner" data-update-banner role="status">
+      <span class="update-badge" aria-hidden="true"><i></i></span>
+      <span class="update-copy"><b>${tr('UPDATE AVAILABLE')} · v${esc(update.versionName)}</b><small>${tr('Signed APK ready to install over your current version.')}</small></span>
+      <a class="update-get" href="${esc(update.apkUrl)}" target="_blank" rel="noopener noreferrer">${tr('Download APK')}</a>
+      <button type="button" class="update-later" data-update-dismiss>${tr('Later')}</button>
+    </div>`;
+  }
+
+  async checkForUpdate({ manual = false } = {}) {
+    if (this._updateCheck) return this._updateCheck;
+    const u = this._updateState();
+    u.failed = false;
+    this._updateCheck = (async () => {
+      try {
+        const current = await currentAppVersion(nativeBridge);
+        u.current = current;
+        // Local dev builds have no baked build number; automatic checks stay quiet.
+        if (!manual && !(current.build > 0)) return null;
+        u.checking = true;
+        this._syncUpdateDom();
+        const release = await checkForUpdate({ currentBuild: current.build });
+        u.latest = release.release;
+        u.available = release.update;
+        u.checked = true;
+        return release;
+      } catch (error) {
+        u.failed = true;
+        return null;
+      } finally {
+        u.checking = false;
+        this._updateCheck = null;
+        this._syncUpdateDom();
+      }
+    })();
+    return this._updateCheck;
+  }
+
+  dismissUpdate() {
+    const state = this._updateState();
+    const update = state.available;
+    if (!update) return;
+    state.dismissed = update.build;
+    try { globalThis.localStorage?.setItem(UPDATE_DISMISS_KEY, String(update.build)); } catch { /* ignore */ }
+    this._syncUpdateDom();
+  }
+
+  _syncUpdateDom() {
+    if (!this.isOpen) return;
+    const u = this._updateState();
+    if (this.page === 'home') {
+      const slot = this.main.querySelector('[data-update-slot]');
+      if (slot) slot.innerHTML = this.updateBannerHtml();
+    } else if (this.page === 'settings') {
+      const installedEl = this.main.querySelector('[data-update-installed]');
+      if (installedEl) installedEl.textContent = this.updateVersionLabel();
+      const latestEl = this.main.querySelector('[data-update-latest]');
+      if (latestEl) latestEl.textContent = this.updateLatestLabel();
+      const statusEl = this.main.querySelector('[data-update-status]');
+      if (statusEl) statusEl.textContent = this.updateStatusText();
+      const check = this.main.querySelector('[data-update-check]');
+      if (check) {
+        check.disabled = u.checking;
+        check.textContent = tr(u.checking ? 'Checking...' : 'Check for updates');
+      }
+      const download = this.main.querySelector('[data-update-settings-download]');
+      if (download) {
+        download.hidden = !u.latest;
+        download.href = u.latest?.apkUrl || UPDATE_APK_URL;
+      }
+    }
   }
 
   open(paused = false, page = 'home') {
@@ -255,7 +389,7 @@ export class Menu {
     this.el.classList.remove('on');
     this.game.renderer.onResolutionChange = null;
   }
-  get isOpen() { return this.el.classList.contains('on'); }
+  get isOpen() { return !!this.el?.classList?.contains('on'); }
 
   async play(act) {
     const g = this.game;
@@ -399,6 +533,7 @@ export class Menu {
     };
     const d = DIFFICULTY[this.s.botDifficulty]?.label ?? '';
     return `<div class="lobby">
+      <div class="update-slot" data-update-slot>${this.updateBannerHtml()}</div>
       <section class="lobby-hero">
         <div class="hero-art" aria-hidden="true"><i></i><i></i><i></i><span class="hero-grid"></span></div>
         <div class="hero-copy">
@@ -502,6 +637,7 @@ export class Menu {
 
   settingsHtml() {
     const s = this.s;
+    const u = this._updateState();
     const range = (key, label, min, max, step, fmt = (v) => v) => `<label>${tr(label)}</label><div class="rng"><input type="range" data-set="${key}" aria-label="${tr(label)}" min="${min}" max="${max}" step="${step}" value="${s[key]}" style="--p:${((s[key] - min) / (max - min)) * 100}%"></div><span class="val" data-val="${key}">${fmt(s[key])}</span>`;
     const check = (key, label, hint = '') => `<label>${tr(label)}</label><label class="tog"><input type="checkbox" data-set="${key}" aria-label="${tr(label)}" ${s[key] ? 'checked' : ''}><i></i>${hint && `<span>${tr(hint)}</span>`}</label><span></span>`;
     const sel = (key, label, opts, value = s[key]) => `<label>${tr(label)}</label><div class="seg">${opts.map(([v, t]) => `<button class="${String(value) === String(v) ? 'on' : ''}" data-seg="${key}" data-v="${v}">${tr(t)}</button>`).join('')}</div><span></span>`;
@@ -559,6 +695,17 @@ export class Menu {
       ${sel('botDifficulty', 'Bot difficulty', Object.entries(DIFFICULTY).map(([k, d]) => [k, d.label]))}
       ${range('botCount', 'Team size', 1, 8, 1)}
       ${check('godMode', 'Practice: invulnerable')}
+    </div></div>
+    <div class="card update-card"><h3>${tr('Updates')}</h3><div class="update-panel">
+      <div class="update-facts">
+        <span>${tr('Installed version')}</span><b data-update-installed>${esc(this.updateVersionLabel())}</b>
+        <span>${tr('Latest release')}</span><b data-update-latest>${esc(this.updateLatestLabel())}</b>
+      </div>
+      <div class="update-actions">
+        <button type="button" class="update-check" data-update-check${u.checking ? ' disabled' : ''}>${tr(u.checking ? 'Checking...' : 'Check for updates')}</button>
+        <a class="update-get" data-update-settings-download href="${esc(u.latest?.apkUrl || UPDATE_APK_URL)}" target="_blank" rel="noopener noreferrer"${u.latest ? '' : ' hidden'}>${tr('Download APK')}</a>
+        <span class="budget-note update-status" data-update-status role="status">${esc(this.updateStatusText())}</span>
+      </div>
     </div></div>`;
   }
 
@@ -802,6 +949,10 @@ export class Menu {
       if (g.started) return;
       g.audio.ui('click');
       runBenchmark(g);
+    });
+    m.querySelector('[data-update-check]')?.addEventListener('click', () => {
+      g.audio?.ui?.('click');
+      this.checkForUpdate({ manual: true });
     });
     m.querySelector('#timingControls')?.content.querySelector('#saveTiming').addEventListener('click', () => {
       const data = JSON.stringify(g.perf.timing.report(), null, 2);
