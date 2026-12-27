@@ -881,7 +881,7 @@ export class Game {
       if (d > 8) continue;
       if (!this.physics.lineOfSight(pos.clone().setY(pos.y + 0.3), c)) continue;
       const dmg = d < 3.5 ? 150 : 150 * (1 - (d - 3.5) / 4.5);
-      if (this.mode.teams && owner && a !== owner && a.team === owner.team) continue;
+      if (this.mode.teams && owner && a !== owner && a.team === owner.team && !this.mode.friendlyFire) continue;
       this.onActorHit(a, Math.round(dmg), owner, { type: 'grenade', point: c, origin: pos.clone(), dir: c.clone().sub(pos).normalize(), weapon: null, distance: owner ? owner.position.distanceTo(a.position) : 0 });
     }
     this.alertBots({ position: pos }, 50, 'ambient');

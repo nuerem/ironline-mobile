@@ -30,7 +30,7 @@ export function parseBuildNumber(tag) {
 export function releaseBuildNumber(release) {
   const fromTag = parseBuildNumber(release?.tag_name);
   if (Number.isFinite(fromTag) && fromTag > 0) return fromTag;
-  const marker = /(?:^|\n)\s*(?:build(?:\s*code)?|versionCode)\s*[:#=-]?\s*(\d+)\b/i.exec(String(release?.body || ''));
+  const marker = /(?:^|\n)\s*(?:android\s+)?(?:build(?:\s*code)?|versionCode)\s*[:#=-]?\s*(\d+)\b/i.exec(String(release?.body || ''));
   return marker ? Number(marker[1]) : NaN;
 }
 

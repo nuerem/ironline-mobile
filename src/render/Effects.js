@@ -671,7 +671,7 @@ export class Effects {
     const meta = RARITY_FX[rarity] || RARITY_FX.common;
     const boost = 1 + Math.max(0, Math.min(3, stage)) * (rarity === 'mythic' ? 0.45 : 0.18);
     const count = Math.round(meta.count * boost);
-    const cA = meta.colors[0], cB = meta.colors[math.min(1, meta.colors.length - 1)];
+    const cA = meta.colors[0], cB = meta.colors[Math.min(1, meta.colors.length - 1)];
     const cC = meta.colors[2] || cB;
     const x = pos.x, y = pos.y, z = pos.z;
     const floor = Math.max(this._floorAt(pos), y - 1.2);

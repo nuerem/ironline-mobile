@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { WEAPONS } from './weapons/WeaponDefs.js';
 import { PracticeGallery, practiceSpawn } from './PracticeGallery.js';
 import { PracticeSession } from './PracticeSession.js';
+import { disposeCharacterModel } from './bots/CharacterResources.js';
 
 export const MODES = {
   range: { key: 'range', name: 'SHOOTING RANGE', teams: false, scoreLimit: 0, time: 0 },
@@ -14,26 +15,7 @@ export const MODES = {
 const CONTROL_COLORS = { open: '#ffce73', friendly: '#4cb5ff', enemy: '#ff616b', contested: '#ff9d50' };
 
 function removeBotModel(model) {
-  // Dropped props stay under the scene even after their character is detached.
-  model.weaponObj?.removeFromParent();
-  for (const { obj } of model.magsDropped ?? []) obj.removeFromParent();
-  model.root.removeFromParent();
-
-  // The template and LOD caches own the body and prop meshes and materials.
-  // Each character owns its skeletons and a single geometry for both armbands.
-  const owned = new Set();
-  model.root.traverse(o => {
-    if (o.isSkinnedMesh) owned.add(o.skeleton); // also bound to the shadow proxy
-    if (o === model.lArmBand || o === model.rArmBand) owned.add(o.geometry);
-  });
-  if (model._dbg) {
-    model._dbg.removeFromParent();
-    for (const mesh of model._dbg.children) {
-      owned.add(mesh.geometry);
-      owned.add(mesh.material);
-    }
-  }
-  for (const resource of owned) resource.dispose();
+  disposeCharacterModel(model);
 }
 
 /** Match flow: team setup, spawns (CoD-style scoring), scoring, medals, streaks, end of match. */
@@ -281,7 +263,15 @@ export class Match {
       }
     };
     if (home) consider(home);
-    if (bestRank > 0) consider(spawns.ffa);
+    if (bestRank > 0 && Array.isArray(spawns.ffa)) consider(spawns.ffa);
+    if (!best) {
+      // A malformed or temporarily empty spawn table must not crash deployment.
+      // Keep the actor at its last valid position rather than dereferencing an
+      // absent pad; normal maps always take the ranked path above.
+      const pos = g.nav?.closest(actor.position) ?? actor.position.clone();
+      actor.spawnTime = g.time;
+      return { pos, yaw: actor.yaw ?? 0 };
+    }
     best.lastUsed = g.time;
     actor.spawnTime = g.time;
     return { pos: bestPos, yaw: best.yaw };
