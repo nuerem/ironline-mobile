@@ -5,7 +5,7 @@ import '@fontsource/barlow-condensed/600.css';
 import './ui/hud.css';
 import './ui/touch.css';
 import { Game } from './game/Game.js';
-import { nativeBridge, initNative, isTouchDevice } from './core/Native.js';
+import { nativeBridge, initNative, isTouchDevice, touchControlsEnabled } from './core/Native.js';
 import { TouchControls } from './ui/TouchControls.js';
 import { BootCompileTimeout } from './render/BootCompile.js';
 import { FrameRecovery } from './render/FrameRecovery.js';
