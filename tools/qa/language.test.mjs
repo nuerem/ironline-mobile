@@ -175,7 +175,7 @@ test('results screen keeps English copy and cannot re-award XP', t => {
   for (const act of ['language', 'locale', 'zh']) menu.action(act);
   assert.equal(menu.page, 'end');
   assert.equal(menu.main.innerHTML, html);
-  assert.deepEqual(game.settings.career, { matches: 1, wins: 1, kills: 2, deaths: 1, xp: 700 });
+  assert.deepEqual(game.settings.career, { matches: 1, wins: 1, kills: 2, deaths: 1, xp: 700, headshots: 0, shots: 4, hits: 2, bestStreak: 2, rp: 0, peakRank: 'Rookie' });
   assert.deepEqual(writes, ['ironline.settings'], 'only the settings key is ever saved');
 });
 

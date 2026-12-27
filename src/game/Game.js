@@ -39,11 +39,14 @@ import { HUD } from '../ui/HUD.js';
 import { DEG, clamp, rand } from '../core/MathUtil.js';
 import { AimRecoil } from './weapons/Recoil.js';
 import { triggerHaptic } from '../core/Native.js';
+import { operatorById, operatorForBot } from './operators/OperatorDefs.js';
+import { skinById, reactiveStage } from './weapons/SkinDefs.js';
+import { CALLING_CARDS, AVATARS, COMPETITIVE_RANKS, CARD_BY_ID, AVATAR_BY_ID, DEFAULT_PROFILE } from './profile/ProfileDefs.js';
 
 const SAMPLE_SETS = ['m4a1', 'ak74', 'scarl', 'mp5a5', 'vss', 'awm', 'm24', 'p226', 'm1911', 'shotgun'];
 const SLOT_ACTIONS = ['slot1', 'slot2'];
 const SLOT_AND_RELOAD = [...SLOT_ACTIONS, 'reload'];
-const STATIC_MENU_PAGES = new Set(['settings', 'controls', 'gunsmith', 'credits']);
+const STATIC_MENU_PAGES = new Set(['settings', 'controls', 'gunsmith', 'credits', 'room', 'loadout', 'operators', 'armory', 'profile']);
 const _aimTarget = new THREE.Vector3();
 
 export class Game {
@@ -85,6 +88,13 @@ export class Game {
     this.input = new Input(this.canvas);
     const assetTiming = this.perf.timing?.assets;
     this.audio = new Audio(s.volume, assetTiming);
+    // v2 separate buses: master / music / SFX / UI (all persisted in settings).
+    try {
+      this.audio.setBusVolumes({
+        master: s.volume, music: s.musicVolume, sfx: s.sfxVolume, ui: s.uiVolume,
+        musicEnabled: s.musicEnabled !== false,
+      });
+    } catch { /* older audio stubs may omit setBusVolumes */ }
     this.physics = await Physics.create();
     this.perf.mark('physics');
     this.assets = new Assets(this.renderer.renderer, s, assetTiming);
@@ -376,6 +386,15 @@ export class Game {
     return this._matchesSlot(this.inventory?.[0], lo.primary) && this._matchesSlot(this.inventory?.[1], lo.secondary);
   }
 
+  /** Swap the equipped finish for a weapon and rebuild its rig immediately. */
+  applySkinChange(weaponId) {
+    const lo = this.settings.loadout;
+    if (!this.viewmodel) return;
+    if (weaponId && weaponId !== lo.primary && weaponId !== lo.secondary) return;
+    for (const id of [lo.primary, lo.secondary]) this.viewmodel.invalidate(id);
+    this.buildLoadout();
+  }
+
   buildLoadout() {
     const lo = this.settings.loadout;
     const mk = (id, slot) => {
@@ -639,10 +658,20 @@ export class Game {
   }
 
   addBot(team) {
+    const idx = this.bots.length;
     const bot = new Bot(this, team, this.settings.botDifficulty);
-    bot.model = this.charTemplate.instance(team);
+    // Varied operator kits + a generated service record for kill cards / MVP podium.
+    const op = operatorById(operatorForBot(team, idx));
+    bot.operatorId = op.id;
+    bot.level = 4 + ((idx * 7 + team * 5) % 48);
+    bot.rankName = COMPETITIVE_RANKS[(idx + team * 2) % COMPETITIVE_RANKS.length].name;
+    bot.callingCard = CALLING_CARDS[(idx * 3 + team) % CALLING_CARDS.length].id;
+    bot.avatarId = AVATARS[(idx + team) % AVATARS.length].id;
+    bot.skinId = ['factory', 'coyote', 'tiger', 'cobalt', 'gold', 'magma', 'cyber', 'prism', 'void'][(idx * 3 + team * 2) % 9];
+    bot.frameId = 'tactical';
+    bot.model = this.charTemplate.instance(team, { operator: op });
     // Prepare the respawn handoff here so the first live frame never clones a roster of skeletons.
-    bot.spareModel = this.charTemplate.instance(team);
+    bot.spareModel = this.charTemplate.instance(team, { operator: op });
     bot.spareModel.root.visible = false;
     // Three visits invisible subtrees during every world matrix update.
     // Bot.spawn attaches the spare when it becomes the live model.
@@ -736,11 +765,34 @@ export class Game {
   onActorKilled(victim, killer, info) {
     notifyAllyLoss(this, victim);
     this.match.onKill(victim, killer, info);
+    // Elimination VFX for the killer's equipped finish (rarity palette + reactive stage).
+    if (killer === this.player && victim !== this.player && this.effects?.eliminationBurst && victim.position) {
+      const sid = this.settings.skins?.[info.weapon] || 'factory';
+      const sd = skinById(sid);
+      const stage = reactiveStage(sd, this.match?.streak || 0);
+      this.effects.eliminationBurst(victim.position.clone().setY(victim.position.y + 1.05), sd.rarity, stage, sd.id);
+    }
     if (victim === this.player) {
+      const wpId = info.weapon && WEAPONS[info.weapon] ? info.weapon : null;
+      const killerProfile = killer && killer !== victim ? {
+        name: killer === this.player ? 'You' : killer.name,
+        card: killer === this.player ? (this.settings.profile?.card || DEFAULT_PROFILE.card) : (killer.callingCard || 'midnight'),
+        avatar: killer === this.player ? (this.settings.profile?.avatar || DEFAULT_PROFILE.avatar) : (killer.avatarId || 'vanguard'),
+        frame: killer === this.player ? (this.settings.profile?.frame || DEFAULT_PROFILE.frame) : (killer.frameId || 'tactical'),
+        operator: killer === this.player ? (this.settings.profile?.operator || DEFAULT_PROFILE.operator) : (killer.operatorId || 'vanguard'),
+        level: killer === this.player ? (this.settings.profile?.level || 1) : (killer.level || 1),
+        rank: killer === this.player ? null : (killer.rankName || 'Rookie'),
+      } : null;
       this.deathInfo = {
         killer, weapon: info.weapon ? (WEAPONS[info.weapon]?.name ?? info.weapon) : info.type === 'grenade' ? 'Frag Grenade' : info.type === 'fall' ? 'Fall damage' : 'Melee',
+        weaponId: wpId, weaponCls: wpId ? WEAPONS[wpId].cls : null,
+        skinId: wpId ? (killer?.skinId || (killer === this.player ? this.settings.skins?.[wpId] : null) || 'factory') : 'factory',
         headshot: info.headshot, distance: info.distance ?? (killer ? killer.position.distanceTo(victim.position) : 0),
         killerHp: killer && killer !== victim ? Math.max(1, Math.ceil(killer.health)) : 0,
+        killerProfile,
+        killerOperator: killer && killer !== victim ? (killer.operatorId || killerProfile?.operator || 'vanguard') : null,
+        headshot: !!info.headshot,
+        type: info.type || 'bullet',
       };
       // Quick respawn: deploy allowed after RESPAWN_MIN, automatic at RESPAWN_AUTO.
       this.respawnTimer = Game.RESPAWN_MIN;
@@ -935,7 +987,7 @@ export class Game {
       // Backstab if behind the bot.
       const bf = new THREE.Vector3(-Math.sin(b.yaw), 0, -Math.cos(b.yaw));
       const back = bf.dot(new THREE.Vector3(fwd.x, 0, fwd.z).normalize()) > 0.5;
-      this.onActorHit(b, back ? 100 : 55, p, { type: 'melee', point: b.center, dir: fwd, weapon: null, distance: d });
+      this.onActorHit(b, back ? 100 : 55, p, { type: 'melee', point: b.center, dir: fwd, weapon: null, distance: d, backstab: back });
       this.audio.play('imp_flesh', { volume: 0.9 });
       this.fpcam.addTrauma(0.15);
       return;

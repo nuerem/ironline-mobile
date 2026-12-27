@@ -49,6 +49,252 @@ export const BENCH_STEPS = [
   { name: 'Everything above off', o: ALL_OFF },
 ];
 
+// Friendly labels and visual-clarity costs for the feature passes. `clarity` is the fraction of
+// visual quality a toggle costs relative to the baseline (0 = free, 1 = destroys the look). The
+// benchmark never recommends a configuration below MIN_CLARITY even if it posts the highest fps.
+const STEP_META = {
+  'No N8AO (ambient occlusion)': { feature: 'N8AO ambient occlusion', toggle: 'Ambient occlusion', overrides: { ao: null }, clarity: 0.08 },
+  'No god rays': { feature: 'God rays', toggle: 'God rays', overrides: { godRays: 0 }, clarity: 0.07 },
+  'No bloom / lens': { feature: 'Bloom & lens flare', toggle: 'Bloom', overrides: { bloom: false, lens: false }, clarity: 0.12 },
+  'Shadows off': { feature: 'Dynamic shadows', toggle: 'Shadows', overrides: { shadow: 0 }, clarity: 0.22 },
+  'Shadow map 1024': { feature: 'Large shadow map', toggle: 'Shadows', overrides: { shadow: 1024 }, clarity: 0.05 },
+  'Shadow map 1024 + 1-tap PCF': { feature: 'Soft five-tap shadow filtering', toggle: 'Shadows', overrides: { shadow: 1024, pcfLite: true }, clarity: 0.07 },
+  'No light probe / viewmodel sun shadow': { feature: 'Viewmodel light probe & sun shadow', toggle: 'Viewmodel probe', overrides: { probe: 0, vmShadow: 0 }, clarity: 0.04 },
+  'Light pool 2': { feature: 'Extra point lights (6 → 2)', toggle: 'Light pool', overrides: { lights: 2 }, clarity: 0.05 },
+  'No scope PiP': { feature: 'Scope picture-in-picture', toggle: 'Scope PiP', overrides: { pip: 0 }, clarity: 0.10 },
+  'Material cohesion (applyUnify) off': { feature: 'Material cohesion', toggle: 'Material cohesion', overrides: { unify: 'off' }, clarity: 0.10, skip: true },
+  'Material cohesion lite': { feature: 'Full material cohesion', toggle: 'Material cohesion', overrides: { unify: 'lite' }, clarity: 0.05 },
+  'Fog shader off': { feature: 'Distance fog', toggle: 'Fog', overrides: { fog: false }, clarity: 0.10, skip: true },
+  'Render scale 0.5': { feature: 'High render resolution', toggle: 'Render scale', overrides: { renderScale: 0.5 }, clarity: 0.22, skip: true },
+  'SMAA off': { feature: 'SMAA anti-aliasing', toggle: 'SMAA', overrides: { smaa: false }, clarity: 0.20, skip: true },
+  'Transparent particles off': { feature: 'Transparent particles', toggle: 'Particles', overrides: { particles: false }, clarity: 0.12, skip: true },
+  'Data-texture upload ring ON (A/B)': { feature: 'Data-texture upload ring', toggle: 'Upload ring', overrides: { uploadRing: true }, clarity: 0 },
+  'Low preset features': { feature: 'Low preset', toggle: 'Quality', preset: 0, clarity: 0.30, presetCandidate: true },
+  'Everything above off': { feature: 'Everything off', toggle: 'All extras', preset: 0, clarity: 0.80, allOff: true },
+};
+const MIN_CLARITY = 0.45;
+const UPSCALING_LABEL = { off: 'Off', quality: 'FSR Quality', balanced: 'FSR Balanced', performance: 'FSR Performance', dynamic: 'FSR Dynamic' };
+const PRESET_NAMES = ['Low', 'Medium', 'High', 'Ultra'];
+
+const rate = x => Number.isFinite(x) ? x : 0;
+const round1 = x => Math.round(x * 10) / 10;
+const meanOf = (r) => r && r.frames > 0 && Number.isFinite(r.ms) && r.ms > 0 ? r.ms : null;
+
+/** Stable FPS score: rewards sustained P10 FPS, low P95 frame time and fewer slow frames. */
+function stabilityScore(r) {
+  const fps = rate(r.fps), p10 = r.p10Fps != null ? rate(r.p10Fps) : fps;
+  const slow = r.frames ? rate(r.over50) / r.frames : 0;
+  return fps * 0.55 + p10 * 0.45 - (r.p95 ? Math.min(12, rate(r.p95) / 1000 * 60) : 0) - slow * fps * 0.35;
+}
+
+function effectiveToggleList(rec, current) {
+  const preset = QUALITY_PRESETS[rec.quality] ?? QUALITY_PRESETS[0];
+  const f = { ...preset, ...(rec.gfxOverrides || {}) };
+  const upscaling = rec.apply?.upscaling ?? current.upscaling ?? 'off';
+  const renderScale = rec.apply?.renderScale ?? current.renderScale ?? 1;
+  return {
+    quality: PRESET_NAMES[rec.quality] || 'Low',
+    upscaling,
+    fsr: UPSCALING_LABEL[upscaling] || UPSCALING_LABEL.off,
+    renderScale: Math.round((Number(renderScale) || 1) * 100),
+    shadows: f.shadow > 0 ? `${f.shadow} · ${f.pcfLite ? '1-tap PCF' : 'PCF'}` : 'Off',
+    ao: f.ao ? `N8AO ${f.ao}` : 'Off',
+    bloom: f.bloom ? 'On' : 'Off',
+    targetFps: 60,
+  };
+}
+
+/**
+ * Analyze completed benchmark passes and choose the best sustained-FPS configuration that keeps
+ * enough visual clarity (no "everything off" recommendation unless nothing else works — and still
+ * never below the clarity floor). Pure and side-effect free for QA.
+ */
+export function analyzeBenchmark(out, current = {}) {
+  const steps = Array.isArray(out?.steps) ? out.steps : [];
+  const base = steps[0];
+  const baseMs = meanOf(base);
+  if (!baseMs) return null;
+  const baselineFps = rate(base.fps);
+  const byName = new Map();
+  for (const r of steps) if (meanOf(r)) byName.set(r.name, r);
+  const upscaling = current.upscaling && current.upscaling !== undefined ? current.upscaling : 'off';
+  const renderScale = Number.isFinite(Number(current.renderScale)) ? Number(current.renderScale) : 1;
+  const quality = Number.isInteger(current.quality) ? Math.max(0, Math.min(3, current.quality)) : 2;
+  const currentUp = UPSCALING_LABEL[upscaling] || upscaling;
+
+  // Rank the individual passes so the two heaviest costs can be called out explicitly.
+  const deltas = [];
+  for (const r of steps.slice(1)) {
+    const meta = STEP_META[r.name];
+    if (!meta || !meanOf(r)) continue;
+    const savedMs = baseMs - r.ms;
+    deltas.push({ name: r.name, feature: meta.feature, toggle: meta.toggle, savedMs, pct: savedMs / baseMs * 100, fpsDelta: rate(r.fps) - baselineFps });
+  }
+  deltas.sort((a, b) => b.savedMs - a.savedMs);
+
+  const candidates = [];
+  const add = (c) => {
+    const r = c.measured;
+    if (!meanOf(r) || rate(r.fps) <= 0) return;
+    const gainFps = rate(r.fps) - baselineFps;
+    const score = stabilityScore(r) * (1 - 0.55 * c.clarityCost);
+    candidates.push({ ...c, gainFps, score });
+  };
+
+  // 1) Current settings (baseline).
+  add({
+    id: 'baseline', label: 'Current settings', kind: 'baseline', quality, measured: base,
+    clarityCost: 0, apply: {}, gfxOverrides: null,
+    summary: `Keep ${PRESET_NAMES[quality] || 'current'} quality with your current toggles.`,
+    toggles: (() => {
+      const f = { ...QUALITY_PRESETS[quality], ...(current.gfxOverrides || {}) };
+      return {
+        quality: PRESET_NAMES[quality] || 'Current', upscaling, fsr: currentUp, renderScale: Math.round(renderScale * 100),
+        shadows: f.shadow > 0 ? `${f.shadow} · ${f.pcfLite ? '1-tap PCF' : 'PCF'}` : 'Off',
+        ao: f.ao ? `N8AO ${f.ao}` : 'Off', bloom: f.bloom ? 'On' : 'Off', targetFps: 60,
+      };
+    })(),
+  });
+
+  // 2) Measured Low preset pass (the clarity-preserving winner on almost every phone).
+  const lowStep = byName.get('Low preset features');
+  if (lowStep) {
+    const apply = {
+      quality: 0, qualityAuto: false, adaptiveLevel: 0, upscaling, upscalingAuto: false,
+      renderScale, targetFps: 60, gfxOverrides: null,
+    };
+    add({
+      id: 'low', label: 'Low (Best High FPS)', kind: 'low', quality: 0, measured: lowStep, clarityCost: 0.30,
+      apply, gfxOverrides: null,
+      summary: 'Low preset measured fastest while keeping SMAA, bloom, fog and particle effects.',
+    });
+  }
+
+  // 3) Measured "Everything above off" shows the ceiling; only selected when Low is absent or fails to improve.
+  const allOffStep = byName.get('Everything above off');
+  if (allOffStep) {
+    add({
+      id: 'alloff', label: 'Maximum FPS (minimum visuals)', kind: 'alloff', quality: 0, measured: allOffStep, clarityCost: 0.80,
+      apply: { quality: 0, qualityAuto: false, adaptiveLevel: 0, upscaling, upscalingAuto: false, renderScale, targetFps: 60, gfxOverrides: { ...ALL_OFF, renderScale: undefined } },
+      gfxOverrides: { ...ALL_OFF, renderScale: undefined },
+      summary: 'Turns off post effects, shadows, fog, anti-aliasing and particles. Only recommended as a last resort.',
+    });
+  }
+
+  // 4) Custom combination of the measured single-feature wins, keeping clarity preservers on.
+  const overrides = {};
+  let savedMs = 0, clarityCost = 0;
+  const picked = [];
+  let shadowPicked = false;
+  for (const r of steps.slice(1)) {
+    const meta = STEP_META[r.name];
+    if (!meta || meta.skip || meta.presetCandidate || meta.allOff || !meta.overrides || !meanOf(r)) continue;
+    const save = baseMs - r.ms;
+    if (save <= baseMs * 0.015) continue; // ignore noise / regressions
+    const keys = Object.keys(meta.overrides);
+    const shadowStep = keys.includes('shadow');
+    // Keep the single best shadow pass; never combine "shadows off" with a 1024 map.
+    if (shadowStep) {
+      if (shadowPicked) continue;
+      const better = steps.slice(1).some((o) => {
+        const m = STEP_META[o.name];
+        return m?.overrides && 'pcfLite' in m.overrides && meanOf(o) && baseMs - o.ms > save;
+      });
+      if (better && !('pcfLite' in meta.overrides)) continue;
+      shadowPicked = true;
+    }
+    const keysToSet = keys.filter((k) => k !== 'renderScale');
+    if (!keysToSet.length) continue;
+    for (const k of keysToSet) overrides[k] = meta.overrides[k];
+    savedMs += save;
+    clarityCost += meta.clarity;
+    picked.push(meta.feature);
+  }
+  if (picked.length && savedMs > baseMs * 0.025) {
+    const predictedMs = Math.max(baseMs * 0.38, baseMs - savedMs);
+    const predictedFps = 1000 / predictedMs;
+    const scaleRatio = predictedMs / baseMs;
+    // Scale stability metrics with the predicted speedup while bounding optimism.
+    const predP95 = base.p95 ? round1(base.p95 * Math.max(0.45, scaleRatio)) : null;
+    const predP10 = base.p10Fps ? round1(Math.min(predictedFps, base.p10Fps / Math.max(0.45, scaleRatio))) : round1(predictedFps * 0.85);
+    const predicted = {
+      frames: base.frames, fps: round1(predictedFps), ms: +predictedMs.toFixed(2), p95: predP95, p10Fps: predP10,
+      over50: Math.max(0, Math.round(base.over50 * scaleRatio)), predicted: true,
+    };
+    const apply = {
+      quality, qualityAuto: false, adaptiveLevel: 0, upscaling, upscalingAuto: false, renderScale, targetFps: 60,
+      gfxOverrides: { ...overrides },
+    };
+    if (overrides.pip === 0) apply.scopeMode = 'fov';
+    add({
+      id: 'custom', label: `Custom High FPS · ${PRESET_NAMES[quality] || 'Current'}`, kind: 'custom', quality,
+      measured: predicted, clarityCost, apply, gfxOverrides: { ...overrides }, picked, summary: `Keeps ${PRESET_NAMES[quality] || 'current'} quality and turns off only the features that cost frame time here.`,
+      predicted: true,
+    });
+  }
+
+  const eligible = candidates.filter((c) => c.clarityCost < 1 - MIN_CLARITY);
+  const pool = eligible.length ? eligible : candidates;
+  pool.sort((a, b) => b.score - a.score);
+  let best = pool[0];
+  // If nothing meaningfully beats the current configuration (or it is within noise), keep current.
+  const meaningfulGain = best.gainFps >= Math.max(3, baselineFps * 0.06);
+  if (best.kind !== 'baseline' && !meaningfulGain) best = candidates.find((c) => c.kind === 'baseline') || best;
+  if (best.kind === 'custom' && lowStep && pool.some((c) => c.kind === 'low')) {
+    // Prefer a measured Low result when the custom gain is purely predicted and close to it.
+    const low = pool.find((c) => c.kind === 'low');
+    if (best.predicted && best.score <= low.score * 1.06) best = low;
+  }
+
+  const toggles = effectiveToggleList(best, { upscaling, renderScale });
+  const fromFps = Math.round(baselineFps);
+  const toFps = Math.round(rate(best.measured.fps));
+  const gain = toFps - fromFps;
+  const hogs = deltas.filter((d) => d.savedMs > baseMs * 0.015).slice(0, 2).map((d) => ({
+    feature: d.feature, toggle: d.toggle, ms: +d.savedMs.toFixed(2), pct: Math.round(d.pct), fps: +d.fpsDelta.toFixed(1),
+  }));
+  const reasons = [];
+  if (best.kind === 'baseline') {
+    reasons.push(`${PRESET_NAMES[quality] || 'Current'} settings already hold ${fromFps} FPS on this device.`);
+    if (hogs[0]) reasons.push(`Biggest remaining cost: ${hogs[0].feature} (−${hogs[0].ms} ms when disabled, about ${hogs[0].pct}% of frame time).`);
+  } else {
+    if (best.kind === 'low') reasons.push(`Low preset was measured at ${round1(rate(best.measured.fps))} FPS versus ${round1(baselineFps)} FPS now${best.gainFps >= 1 ? ` (+${round1(best.gainFps)} FPS).` : '.'}`);
+    else if (best.kind === 'custom') reasons.push(`Measured feature wins combine for an expected ${round1(rate(best.measured.fps))} FPS (${round1(best.gainFps)} FPS over current) with predicted frame pacing.`);
+    else reasons.push(`Lowest-detail mode reaches ${round1(rate(best.measured.fps))} FPS; use only if smooth play matters more than visuals.`);
+    if (hogs[0]) reasons.push(`Top FPS hog: ${hogs[0].feature}${hogs[1] ? `, then ${hogs[1].feature}` : ''}${best.kind === 'custom' ? ' — turned off in this recommendation.' : ` — cutting it saved about ${hogs[0].ms} ms (${hogs[0].pct}% of frame time).`}`);
+    else reasons.push('Frame pacing is balanced; no single feature dominated the frame budget.');
+  }
+  const apply = { ...best.apply };
+  if (best.kind === 'low' && lowStep) apply.upscaling = upscaling;
+  return {
+    id: best.id, label: best.label, kind: best.kind, summary: best.summary, predicted: !!best.predicted,
+    quality: best.quality, upscaling: apply.upscaling ?? upscaling, upscalingAuto: false,
+    renderScale: apply.renderScale ?? renderScale, targetFps: 60,
+    gfxOverrides: best.gfxOverrides, apply, toggles,
+    fromFps, toFps, gainFps: gain, gainPct: fromFps ? Math.round((gain / fromFps) * 100) : 0,
+    baselineFps: round1(baselineFps), recommendedFps: round1(rate(best.measured.fps)),
+    reasons, hogs, clarity: +Math.max(0, 1 - best.clarityCost).toFixed(2),
+    measuredSteps: steps.length,
+  };
+}
+
+/** Apply a recommendation immediately to the live settings + renderer. Returns true when applied. */
+export function applyRecommendation(g, rec) {
+  if (!g || !rec || !rec.apply) return false;
+  const s = g.settings;
+  if (!s) return false;
+  Object.assign(s, structuredClone(rec.apply));
+  // Normalize a missing renderer override map for the next quality change.
+  s.gfxOverrides = rec.apply.gfxOverrides ? { ...rec.apply.gfxOverrides } : null;
+  for (const k of Object.keys(s.gfxOverrides || {})) if (s.gfxOverrides[k] === undefined) delete s.gfxOverrides[k];
+  try { g.renderer.bench = {}; } catch { /* ignore */ }
+  g.adaptive?.reset?.();
+  g.renderer.applySettings?.();
+  if (rec.apply.scopeMode) g.applyScopeMode?.();
+  if (g.applyGraphicsFeatures) g.applyGraphicsFeatures(g.renderer.features);
+  return true;
+}
+
 const size = s => s ? `${s.w}x${s.h}` : 'unknown';
 
 function overlay() {
@@ -351,7 +597,18 @@ export async function runBenchmark(g, opts = {}) {
     }
     g._benchRunning = false;
   }
-  if (!lost) showResults(ui, out);
+  if (!lost) {
+    if (!out.error) {
+      out.recommendation = analyzeBenchmark(out, {
+        quality: Math.max(0, PRESET_NAMES.indexOf(out.env.quality)),
+        upscaling: out.env.upscaling || 'off',
+        renderScale: s.renderScale,
+        gfxOverrides: s.gfxOverrides || null,
+      });
+    }
+    out._game = g;
+    showResults(ui, out, opts);
+  }
   window.__benchResults = out;
   return out;
 }
@@ -421,10 +678,35 @@ export function benchText(out) {
   return formatReport(report(out));
 }
 
-function showResults(ui, out) {
+function recommendationHtml(rec) {
+  if (!rec) return '';
+  const esc = t => String(t ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const t = rec.toggles;
+  const toggle = (label, value) => `<div class="bg-tog"><span>${esc(label)}</span><b>${esc(value)}</b></div>`;
+  const gainText = rec.gainFps === 0 ? 'Already optimal'
+    : `${rec.fromFps} FPS → ${rec.toFps} FPS (+${rec.gainFps} FPS)`;
+  return `<section class="bg-rec" data-brec role="status" aria-label="${tr('Best High FPS recommendation')}">
+    <div class="bg-rec-top"><span class="bg-rec-kicker">${tr('SMART BENCHMARK · BEST HIGH FPS')}</span>${rec.predicted ? `<span class="bg-rec-flag">${tr('Predicted from measured passes')}</span>` : `<span class="bg-rec-flag measured">${tr('Measured on this device')}</span>`}</div>
+    <h2>${esc(rec.label)}</h2>
+    <p class="bg-rec-sum">${esc(rec.summary)}</p>
+    <div class="bg-gain"><b>${esc(gainText)}</b><span>${rec.fromFps ? `${rec.baselineFps} → ${rec.recommendedFps} FPS sustained estimate · ${Math.round(rec.clarity * 100)}% visual clarity` : ''}</span></div>
+    <div class="bg-toggles">
+      ${toggle(tr('Quality'), t.quality)}${toggle(tr('FSR mode'), t.fsr)}${toggle(tr('Render scale'), t.renderScale + '%')}
+      ${toggle(tr('Shadows'), t.shadows)}${toggle(tr('Ambient occlusion'), t.ao)}${toggle(tr('Bloom'), t.bloom)}${toggle(tr('Target FPS'), String(t.targetFps))}
+    </div>
+    <ul class="bg-reasons">${rec.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul>
+    <div class="bg-actions">
+      <button type="button" data-bapply>${tr('APPLY BEST SETTINGS')}</button>
+      <button type="button" data-bkeep>${tr('KEEP CURRENT')}</button>
+    </div>
+  </section>`;
+}
+
+function showResults(ui, out, opts = {}) {
   const details = report(out), text = formatReport(details);
   const esc = t => t.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
   const lines = items => items.map(esc).join('<br>');
+  const rec = !out.error && !out.lost ? out.recommendation : null;
   ui.innerHTML = `<style>
     #gfxBench header { display:flex; align-items:center; flex-wrap:wrap; gap:8px; position:sticky; top:-10px;
       padding:8px 0; background:#0a0d10; border-bottom:1px solid #414449; }
@@ -442,10 +724,32 @@ function showResults(ui, out) {
     #gfxBench summary small { font:inherit; }
     #gfxBench summary b { color:#ffda83; }
     #gfxBench article { margin:6px 0 0 16px; color:#ccd3da; text-wrap:pretty; }
+    #gfxBench .bg-rec { margin:10px 0 6px; padding:14px 16px 12px; border:1px solid rgba(255,200,61,.55); border-left:4px solid #ffc83d;
+      background:linear-gradient(135deg, rgba(255,200,61,.12), rgba(18,23,30,.92) 52%, rgba(53,224,255,.08)); font-family:var(--font,sans-serif); }
+    #gfxBench .bg-rec-top { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+    #gfxBench .bg-rec-kicker { color:#ffc83d; font:700 11px/1.2 var(--font,sans-serif); letter-spacing:.16em; }
+    #gfxBench .bg-rec-flag { border:1px solid rgba(255,255,255,.22); padding:2px 7px; border-radius:999px; font-size:10px; letter-spacing:.08em; color:#cfd6dd; text-transform:uppercase; }
+    #gfxBench .bg-rec-flag.measured { border-color:rgba(70,230,170,.5); color:#8ff5cf; }
+    #gfxBench .bg-rec h2 { margin:6px 0 2px; font:700 24px/1.1 var(--font2,sans-serif); color:#fff; letter-spacing:.02em; }
+    #gfxBench .bg-rec-sum { margin:0 0 8px; color:#c4ccd4; font-size:12px; }
+    #gfxBench .bg-gain { display:flex; flex-direction:column; gap:2px; margin:8px 0 10px; padding:8px 10px; background:rgba(0,0,0,.3); border-left:2px solid #3fe0ff; }
+    #gfxBench .bg-gain b { color:#fff; font:700 22px/1.1 var(--font2,sans-serif); letter-spacing:.02em; }
+    #gfxBench .bg-gain span { color:#9fb0be; font-size:11px; }
+    #gfxBench .bg-toggles { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:5px; margin:8px 0; }
+    #gfxBench .bg-tog { display:flex; flex-direction:column; gap:1px; padding:5px 7px; border:1px solid rgba(255,255,255,.09); background:rgba(255,255,255,.03); }
+    #gfxBench .bg-tog span { font-size:9px; letter-spacing:.12em; text-transform:uppercase; color:#8d9aa6; }
+    #gfxBench .bg-tog b { font-size:12px; color:#f2f6f9; font-weight:600; }
+    #gfxBench .bg-reasons { margin:8px 0 10px; padding-left:18px; color:#dfe6ec; font-size:12px; }
+    #gfxBench .bg-reasons li { margin:3px 0; }
+    #gfxBench .bg-actions { display:flex; gap:8px; flex-wrap:wrap; }
+    #gfxBench .bg-actions button { font:700 12px/1 var(--font,sans-serif); letter-spacing:.08em; padding:11px 14px; min-height:42px; }
+    #gfxBench [data-bapply] { background:linear-gradient(180deg,#ffd45c,#ffb300); color:#141008; border:1px solid #ffe39a; box-shadow:0 0 18px rgba(255,200,61,.3); }
+    #gfxBench [data-bkeep] { background:rgba(255,255,255,.08); color:#e8edf1; border:1px solid rgba(255,255,255,.2); }
   </style>
   <header><b>${tr('Graphics benchmark')}</b>
-    <div><button data-bcopy>${tr('Copy results')}</button><button data-bclose>${tr('Close')}</button></div>
+    <div>${rec ? `<button type="button" data-bapply-top>${tr('APPLY BEST SETTINGS')}</button>` : ''}<button data-bcopy>${tr('Copy results')}</button><button data-bclose>${tr('Close')}</button></div>
   </header>
+  ${recommendationHtml(rec)}
   <section>
     ${details.warnings.length ? '<aside>' + lines(details.warnings) + '</aside>' : ''}
     ${details.rows.map(({title, summary, notes, lines: content}, i) => `
@@ -465,6 +769,24 @@ function showResults(ui, out) {
     }
   };
   ui.querySelector('[data-bclose]').onclick = () => ui.remove();
+  if (rec && !out.error) {
+    const apply = () => {
+      const g = out._game;
+      if (!g || !applyRecommendation(g, rec)) return;
+      try { opts.onApply?.(rec); } catch (error) { console.warn('Benchmark apply failed', error); }
+      // Standalone/QA use without a Menu callback still persists the resulting settings.
+      if (!opts.onApply) {
+        try { globalThis.localStorage?.setItem('ironline.settings', JSON.stringify(g.settings)); } catch { /* ignore */ }
+      }
+      ui.remove?.();
+    };
+    const applyBtn = ui.querySelector?.('[data-bapply]');
+    if (applyBtn) applyBtn.onclick = apply;
+    const applyTop = ui.querySelector?.('[data-bapply-top]');
+    if (applyTop) applyTop.onclick = apply;
+    const keepBtn = ui.querySelector?.('[data-bkeep]');
+    if (keepBtn) keepBtn.onclick = () => ui.remove?.();
+  }
 }
 
 // QA / console access: await __bench.run(__game, { framesPerView: 30, steps: [0, 3] }); __bench.text(__benchResults)

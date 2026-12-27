@@ -38,7 +38,7 @@ export async function lodCacheLoad(timing) {
   try {
     if (typeof indexedDB === 'undefined') return;
     finish = timing?.begin('lodRead');
-    const open = indexedDB.open('ironline-lod', 1);
+    const open = indexedDB.open('callofforces-lod', 1);
     open.onupgradeneeded = () => open.result.createObjectStore('idx');
     opening = idbReq(open);
     // Opening and reading share one startup budget. Publish only a complete result.

@@ -55,12 +55,13 @@ export class Input {
     // Touch controls use semantic virtual actions and analog axes. Desktop
     // keyboard/mouse bindings stay untouched, and touch mode never needs pointer lock.
     this.touchMode = false;
+    this.editing = false; // HUD layout edit mode: gameplay input is completely isolated.
     this.virtualDown = new Set();
     this.virtualPressed = new Set();
     this.virtualReleased = new Set();
     this._move = { x: 0, y: 0 };
 
-    const active = () => this.enabled && this.hasControl && !document.hidden;
+    const active = () => this.enabled && !this.editing && this.hasControl && !document.hidden;
     addEventListener('keydown', (e) => {
       // Let the menu own keyboard focus and keep its shortcuts out of the next frame of play.
       if (!active()) return;
@@ -144,7 +145,20 @@ export class Input {
   }
 
   get hasControl() {
+    if (this.editing) return false;
     return this.touchMode || this.freeLook || document.pointerLockElement === this.element;
+  }
+
+  /**
+   * Isolate gameplay input while the HUD layout editor is open. All held keys, virtual
+   * actions and look deltas are released immediately; presses/look/move become no-ops.
+   */
+  setEditMode(on) {
+    const next = !!on;
+    if (this.editing === next) return next;
+    this.editing = next;
+    this.clear();
+    return this.editing;
   }
 
   setTouchMode(on) {
@@ -164,6 +178,7 @@ export class Input {
   }
 
   async lock({ allowFreeLook = false } = {}) {
+    if (this.editing) return false;
     if (this.touchMode) {
       this._discardLock = false;
       return !document.hidden;
@@ -239,6 +254,7 @@ export class Input {
   }
 
   _press(code, timeStamp) {
+    if (this.editing) return;
     if (this.down.has(code)) return;
     // Preserve the interval between distinct presses even if a slow frame
     // receives both, or the game clock advances less than wall time.
@@ -268,7 +284,7 @@ export class Input {
   // A complete tap can fall between animation callbacks. Keep it separate
   // from held keys so toggles, sprint, and the following frame are unchanged.
   movementTaps() {
-    if (!this.tapDurations.size) return null;
+    if (this.editing || !this.tapDurations.size) return null;
     const duration = action => {
       let held = 0;
       for (const code of this.bindings[action] ?? []) held = Math.max(held, this.tapDurations.get(code) ?? 0);
@@ -288,7 +304,7 @@ export class Input {
 
   /** Press a semantic touch action (same edge semantics as a key or mouse button). */
   virtualPress(action, opts = {}) {
-    if (!action) return;
+    if (!action || this.editing) return;
     if (action === 'sprint' && opts.doubleTap) this.sprintDoubleTap = true;
     if (this.virtualDown.has(action)) return;
     this.virtualDown.add(action);
@@ -311,6 +327,7 @@ export class Input {
 
   /** Analog movement from the floating stick, layered with keyboard axes if both exist. */
   setMoveAxes(x = 0, y = 0) {
+    if (this.editing) { this._move.x = this._move.y = 0; return; }
     this._move.x = Number.isFinite(x) ? Math.max(-1, Math.min(1, x)) : 0;
     this._move.y = Number.isFinite(y) ? Math.max(-1, Math.min(1, y)) : 0;
   }
@@ -330,7 +347,7 @@ export class Input {
 
   /** Add smoothed touch/gyro look deltas in mouse-count units (pixels). */
   addLook(dx, dy) {
-    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    if (this.editing || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
     this.mouseDX += dx;
     this.mouseDY += dy;
   }
@@ -352,6 +369,7 @@ export class Input {
   }
 
   is(action) {
+    if (this.editing) return false;
     if (this.virtualDown.has(action)) return true;
     if (this.bindings[action]?.some((c) => this.down.has(c))) return true;
     if (this.touchMode) {
@@ -365,10 +383,12 @@ export class Input {
   }
 
   justPressed(action) {
+    if (this.editing) return false;
     return this.virtualPressed.has(action) || this.pressed.has(action) || (this.bindings[action]?.some((c) => this.pressed.has(c)) ?? false);
   }
 
   justReleased(action) {
+    if (this.editing) return false;
     return this.virtualReleased.has(action) || (this.bindings[action]?.some((c) => this.released.has(c)) ?? false);
   }
 
@@ -389,6 +409,10 @@ export class Input {
   }
 
   consumeMouse(dt = 0) {
+    if (this.editing) {
+      this.mouseDX = this.mouseDY = this.wheel = 0;
+      return { x: 0, y: 0, wheel: 0 };
+    }
     const d = { x: this.mouseDX, y: this.mouseDY, wheel: this.wheel };
     // The pointer can reach a window edge when the host disallows capture.
     if (this.freeLook && this.enabled && !document.hidden) {

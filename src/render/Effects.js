@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RARITY_FX } from '../game/weapons/SkinDefs.js';
 import { cullParticlePool, particleGeometry } from './ParticleGeometry.js';
 import { flashProfile } from './FlashBurst.js';
 import {
@@ -380,6 +381,26 @@ export class Effects {
     this.debris = new ParticleSystem(scene, { max: 500, texture: this.glow, lit: true });
     this.blood = new ParticleSystem(scene, { max: 500, texture: this.smokeTex, atlas: 4 });
     this.fire = new ParticleSystem(scene, { max: 400, texture: blastTexture(), atlas: 2, blending: THREE.AdditiveBlending });
+    // Elimination VFX pool (rarity bursts: shimmer sparks, ember pillars, crystal shards, void orbs).
+    this.fx = new ParticleSystem(scene, { max: 520, texture: this.glow, blending: THREE.AdditiveBlending });
+
+    // Pooled shockwave rings (no per-kill allocations): flat ground rings + camera-facing halo rings.
+    this.rings = [];
+    const ringGeo = new THREE.RingGeometry(0.82, 1, 56, 1);
+    const ringGeoV = new THREE.RingGeometry(0.9, 1, 56, 1);
+    for (let i = 0; i < 6; i++) {
+      const flat = i < 4;
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
+        depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(flat ? ringGeo : ringGeoV, mat);
+      mesh.visible = false; mesh.frustumCulled = false; mesh.renderOrder = 14;
+      if (flat) mesh.rotation.x = -Math.PI / 2;
+      scene.add(mesh);
+      this.rings.push({ mesh, mat, life: 0, max: 0.5, r0: 0.3, r1: 3.2, flat, spin: 0 });
+    }
+    this.nextRing = 0;
 
     // Tracers: velocity-stretched additive quads.
     this.tracerTex = tracerTex();
@@ -431,9 +452,10 @@ export class Effects {
 
   /** Start a clean match without replacing any pooled GPU resources. */
   reset() {
-    for (const sys of [this.smoke, this.dust, this.sparks, this.flashes, this.debris, this.blood, this.fire]) {
+    for (const sys of [this.smoke, this.dust, this.sparks, this.flashes, this.debris, this.blood, this.fire, this.fx]) {
       sys.count = sys.geo.instanceCount = 0;
     }
+    for (const R of this.rings) { R.life = 0; R.mesh.visible = false; R.mat.opacity = 0; }
     this.tracers.length = this.tracerMesh.count = 0;
     for (const decal of Object.values(this.decals)) decal.next = decal.mesh.count = 0;
     this.shells.reset();
@@ -626,6 +648,118 @@ export class Effects {
     }
   }
 
+  /** Spawn an expanding shockwave ring at pos. flat = lies on the ground, otherwise camera-facing vertical halo. */
+  _ring(pos, color, { r0 = 0.3, r1 = 3.4, dur = 0.5, flat = true, yaw = 0, spin = 0 } = {}) {
+    const R = this.rings[this.nextRing];
+    this.nextRing = (this.nextRing + 1) % this.rings.length;
+    R.life = 0.0001; R.max = dur; R.r0 = r0; R.r1 = r1; R.flat = flat; R.spin = spin;
+    R.mesh.position.copy(pos);
+    R.mesh.rotation.set(flat ? -Math.PI / 2 : 0, yaw, 0, 'YXZ');
+    R.mesh.scale.setScalar(r0);
+    R.mat.color.set(color);
+    R.mat.opacity = 0.95;
+    R.mesh.visible = true;
+    return R;
+  }
+
+  /**
+   * Pooled elimination burst styled by the killer weapon's finish rarity.
+   * rarity: 'common' | 'rare' | 'epic' | 'legendary' | 'mythic'; stage 0..3 = reactive stage
+   * (Mythic finishes escalate at 1 / 3 / 5+ kills); skinId picks the Mythic variant (Prism vs Void).
+   */
+  eliminationBurst(pos, rarity = 'common', stage = 0, skinId = '') {
+    const meta = RARITY_FX[rarity] || RARITY_FX.common;
+    const boost = 1 + Math.max(0, Math.min(3, stage)) * (rarity === 'mythic' ? 0.45 : 0.18);
+    const count = Math.round(meta.count * boost);
+    const cA = meta.colors[0], cB = meta.colors[math.min(1, meta.colors.length - 1)];
+    const cC = meta.colors[2] || cB;
+    const x = pos.x, y = pos.y, z = pos.z;
+    const floor = Math.max(this._floorAt(pos), y - 1.2);
+    const voidSkin = skinId === 'void';
+
+    if (meta.lightI > 0) this.flashLight(_o.set(x, y + 0.35, z), meta.lightI * boost, 0.22, { color: meta.light, range: 7 + 2 * boost });
+    if (meta.shake > 0) this.game.fpcam?.addTrauma?.(0.05 * meta.shake * boost * 0.5);
+
+    if (rarity === 'mythic') {
+      // Twin shockwave rings + vertical halo.
+      this._ring(_o.set(x, floor + 0.06, z), voidSkin ? 0x8a4dff : 0xff7ad9, { r0: 0.35, r1: 4.6 * boost, dur: 0.62, flat: true });
+      this._ring(_o.set(x, y, z), voidSkin ? 0x39f0ff : 0x6fe6ff, { r0: 0.25, r1: 3.4 * boost, dur: 0.5, flat: false, yaw: Math.atan2(this.game.renderer?.camera?.position.x - x || 0.001, this.game.renderer?.camera?.position.z - z || 0.001), spin: 2.2 });
+    } else if (rarity === 'legendary') {
+      this._ring(_o.set(x, floor + 0.06, z), 0xff8a3d, { r0: 0.3, r1: 4.0 * boost, dur: 0.55, flat: true });
+      this._ring(_o.set(x, y + 0.15, z), 0xffd166, { r0: 0.2, r1: 2.6 * boost, dur: 0.42, flat: false, yaw: Math.atan2(this.game.renderer?.camera?.position.x - x || 0.001, this.game.renderer?.camera?.position.z - z || 0.001), spin: 1.8 });
+    } else if (rarity === 'epic') {
+      this._ring(_o.set(x, y, z), 0xffd36b, { r0: 0.25, r1: 2.6 * boost, dur: 0.46, flat: false, yaw: Math.atan2(this.game.renderer?.camera?.position.x - x || 0.001, this.game.renderer?.camera?.position.z - z || 0.001), spin: 1.4 });
+    } else if (rarity === 'rare') {
+      this._ring(_o.set(x, floor + 0.06, z), 0x6fb4ff, { r0: 0.2, r1: 2.2 * boost, dur: 0.36, flat: true });
+    }
+
+    if (rarity === 'common') {
+      // Dust burst + a few warm sparks.
+      for (let i = 0; i < count; i++) {
+        const a = rand(0, Math.PI * 2), s = rand(0.8, 2.6) * boost;
+        this.dust.spawn({ x, y, z, vx: Math.cos(a) * s, vy: rand(0.4, 1.8), vz: Math.sin(a) * s, life: rand(0.55, 1.1), size0: 0.18, size1: rand(0.6, 1.0), alpha: 0.42, color: cA, drag: 3.2, gravity: -0.2 });
+      }
+      for (let i = 0; i < 6; i++) {
+        const a = rand(0, Math.PI * 2), s = rand(1.5, 4.5);
+        this.sparks.spawn({ x, y, z, vx: Math.cos(a) * s, vy: rand(0.6, 3), vz: Math.sin(a) * s, life: rand(0.18, 0.4), size0: 0.025, size1: 0.012, alpha: 1, color: cB, gravity: 9.8, drag: 1.4, collide: floor });
+      }
+    } else if (rarity === 'rare') {
+      for (let i = 0; i < count; i++) {
+        const a = rand(0, Math.PI * 2), s = rand(2, 6.5) * boost;
+        this.fx.spawn({ x, y, z, vx: Math.cos(a) * s, vy: rand(0.6, 4.4), vz: Math.sin(a) * s, life: rand(0.22, 0.5), size0: rand(0.05, 0.11), size1: 0.015, alpha: 1, color: i % 2 ? cA : cB, gravity: 5.5, drag: 1.8 });
+      }
+      for (let i = 0; i < count * 0.5; i++) {
+        const a = rand(0, Math.PI * 2), s = rand(0.6, 2.2);
+        this.dust.spawn({ x, y, z, vx: Math.cos(a) * s, vy: rand(0.3, 1.4), vz: Math.sin(a) * s, life: rand(0.5, 1.0), size0: 0.16, size1: 0.7, alpha: 0.26, color: [0.55, 0.7, 0.95], drag: 3, gravity: -0.1 });
+      }
+    } else if (rarity === 'epic') {
+      // Shimmer: slow gold / platinum motes that rise in a helix + soft ring glitter.
+      for (let i = 0; i < count; i++) {
+        const a = (i / count) * Math.PI * 2 + rand(-0.3, 0.3), r = rand(0.1, 0.5), s = rand(1.2, 3.4) * boost;
+        this.fx.spawn({ x: x + Math.cos(a) * r, y: y + rand(-0.5, 0.5), z: z + Math.sin(a) * r, vx: Math.cos(a + 1.2) * s, vy: rand(1.2, 3.8), vz: Math.sin(a + 1.2) * s, life: rand(0.45, 0.95), size0: rand(0.05, 0.1), size1: 0.012, alpha: 1, color: i % 3 === 0 ? cB : cA, gravity: -1.2, drag: 1.6 });
+      }
+      this.flashLight(_o.set(x, y + 0.2, z), 5 * boost, 0.16, { color: 0xffe9a8, range: 5 });
+    } else if (rarity === 'legendary') {
+      // Magma ember pillar: rising fire tongues + sparks + glowing cinders.
+      for (let i = 0; i < Math.round(9 * boost); i++) {
+        const a = rand(0, Math.PI * 2), r = rand(0, 0.35), s = rand(0.2, 1.4);
+        this.fire.spawn({ x: x + Math.cos(a) * r, y: y - 0.6 + rand(0, 0.5), z: z + Math.sin(a) * r, vx: Math.cos(a) * s, vy: rand(3.4, 6.8) * boost, vz: Math.sin(a) * s, life: rand(0.45, 0.85), fadeIn: 0.03, size0: 0.34, size1: 0.12, alpha: 0.9, color: i % 3 === 0 ? [4.2, 2.8, 0.7] : [4.0, 1.15, 0.22], drag: 2.6, gravity: -2.5 });
+      }
+      for (let i = 0; i < count; i++) {
+        const a = rand(0, Math.PI * 2), s = rand(1.2, 4.6) * boost;
+        this.fx.spawn({ x, y: y - 0.2, z, vx: Math.cos(a) * s * 0.5, vy: rand(2.4, 7.2) * boost, vz: Math.sin(a) * s * 0.5, life: rand(0.5, 1.05), size0: rand(0.05, 0.12), size1: 0.02, alpha: 1, color: i % 4 === 0 ? cB : cA, gravity: 1.2, drag: 0.9 });
+      }
+    } else {
+      // Mythic.
+      if (voidSkin) {
+        // Void implosion: orbs rush inward, then a dark-violet ring bursts outward with cyan afterglow.
+        for (let i = 0; i < count; i++) {
+          const a = rand(0, Math.PI * 2), el = rand(-0.8, 1.2), R = rand(1.6, 3.2);
+          const ox = Math.cos(a) * R, oy = Math.sin(el) * R, oz = Math.sin(a) * R;
+          const life = rand(0.28, 0.52);
+          this.fx.spawn({ x: x + ox, y: y + oy, z: z + oz, vx: -ox / life, vy: -oy / life, vz: -oz / life, life, size0: rand(0.07, 0.16), size1: 0.02, alpha: 1, color: i % 5 === 0 ? cC : cA, drag: 0, fadeIn: 0.15 });
+        }
+        for (let i = 0; i < Math.round(8 * boost); i++) {
+          const a = rand(0, Math.PI * 2), s = rand(1.5, 4.0);
+          this.fx.spawn({ x, y, z, vx: Math.cos(a) * s, vy: rand(0.2, 2.2), vz: Math.sin(a) * s, life: rand(0.4, 0.8), size0: 0.14, size1: 0.03, alpha: 0.85, color: cC, drag: 2.2 });
+        }
+        this.dust.spawn({ x, y, z, vx: 0, vy: 0.4, vz: 0, life: 0.6, size0: 0.8, size1: 1.8, alpha: 0.35, color: [0.06, 0.02, 0.14], drag: 3 });
+      } else {
+        // Prism Shatter: crystal shards fly out fast + multicolour sparkle + shockwave flash.
+        for (let i = 0; i < count; i++) {
+          const a = rand(0, Math.PI * 2), el = rand(-0.4, 1.0), s = rand(3.2, 9.5) * boost;
+          const vx = Math.cos(a) * Math.cos(el) * s, vy = Math.sin(el) * s + 2.2, vz = Math.sin(a) * Math.cos(el) * s;
+          this.fx.spawn({ x, y, z, vx, vy, vz, life: rand(0.42, 0.9), size0: rand(0.08, 0.17), size1: 0.02, alpha: 1, color: meta.colors[i % 3], gravity: 7.5, drag: 0.6, collide: floor });
+        }
+        this.flashes.spawn({ x, y, z, life: 0.09, size0: 1.0 * boost, size1: 2.0 * boost, color: [3.4, 2.2, 3.6] });
+        for (let i = 0; i < 10; i++) {
+          const a = rand(0, Math.PI * 2), s = rand(0.6, 1.8);
+          this.dust.spawn({ x, y, z, vx: Math.cos(a) * s, vy: rand(0.2, 1.2), vz: Math.sin(a) * s, life: rand(0.5, 1.0), size0: 0.2, size1: 0.85, alpha: 0.24, color: [0.85, 0.7, 1.0], drag: 2.8 });
+        }
+      }
+    }
+  }
+
   update(dt, camera) {
     // Particle lighting tint follows scene ambience a bit.
     const fog = this.scene.fog;
@@ -634,8 +768,25 @@ export class Effects {
     }
     const groundY = null;
     this.smoke.update(dt); this.dust.update(dt); this.sparks.update(dt, groundY); this.flashes.update(dt);
-    this.debris.update(dt); this.blood.update(dt); this.fire.update(dt);
+    this.debris.update(dt); this.blood.update(dt); this.fire.update(dt); this.fx.update(dt);
     this.shells.update(dt);
+
+    // Pooled shockwave rings: ease-out expansion, linear fade, billboard the vertical halos.
+    for (const R of this.rings) {
+      if (R.life <= 0) continue;
+      R.life += dt;
+      const k = Math.min(1, R.life / R.max);
+      if (k >= 1) { R.life = 0; R.mesh.visible = false; R.mat.opacity = 0; continue; }
+      const e = 1 - (1 - k) * (1 - k);
+      R.mesh.scale.setScalar(R.r0 + (R.r1 - R.r0) * e);
+      R.mat.opacity = (1 - k) * (1 - k) * 0.9;
+      if (!R.flat) {
+        if (camera) {
+          const yaw = Math.atan2(camera.position.x - R.mesh.position.x, camera.position.z - R.mesh.position.z);
+          R.mesh.rotation.set(0, yaw, R.life * R.spin, 'YXZ');
+        }
+      }
+    }
 
     for (const L of this.lights) {
       if (L.light.intensity <= 0) continue;

@@ -9,7 +9,7 @@ let marker = -1, last = 0, counters = null, saved = false, previous = null;
 // frame, and keep running without storage in restricted browsing contexts.
 function storage(write) {
   try {
-    const open = indexedDB.open('ironline-diagnostics', 1);
+    const open = indexedDB.open('callofforces-diagnostics', 1);
     open.onupgradeneeded = () => open.result.createObjectStore('watch');
     open.onsuccess = () => {
       const db = open.result;

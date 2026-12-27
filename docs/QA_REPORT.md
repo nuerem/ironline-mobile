@@ -1,4 +1,4 @@
-# QA report — Ironline
+# QA report — Call of Forces
 
 Owner: QA lead. Suite lives in `tools/qa/suites/` (see "How to run" below). Results: `tools/qa/results/<id>/`.
 
@@ -45,7 +45,7 @@ switching to 3.5× divides the camera turn by 3.5. This keeps small movements
 near the centre consistent in screen pixels. The transition follows the same smooth
 curve as the lens image. The turn uses the current mouse sample directly.
 [ioquake3's zoom control](https://github.com/ioquake/ioq3/blob/master/code/cgame/cg_view.c#L542-L545)
-is an example of scaling turns with camera FOV. Ironline also measures the
+is an example of scaling turns with camera FOV. Call of Forces also measures the
 separate lens projection, including the parent mesh scale. Browser input requests
 [raw movement](https://developer.mozilla.org/en-US/docs/Web/API/Element/requestPointerLock)
 when available.
@@ -201,7 +201,7 @@ compilation extension. Its screenshot timings include compositor readback.
 ### Bot posture references
 
 Measure the hip-to-neck line against vertical in a side view, over several phases of a stride.
-The [Ironline recording](gameplay/bot-stride.mp4) pairs the same actor and equipment on the east yard
+The [Call of Forces recording](gameplay/bot-stride.mp4) pairs the same actor and equipment on the east yard
 run at 3.4 m/s. The first view is a crop of the full-body sequence. Each frame advances the
 character twice at 60 Hz. The measurements use the skeleton in world space relative to the moving root.
 
@@ -213,7 +213,7 @@ character twice at 60 Hz. The measurements use the skeleton in world space relat
   *Overview* at 0:13.67–14.00 appears closer to 24–27°.
 
 Those are screen estimates. Perspective, packs and clothing can shift the landmarks by several
-degrees. Ironline uses a more upright combat run and increases the lean as speed approaches a sprint.
+degrees. Call of Forces uses a more upright combat run and increases the lean as speed approaches a sprint.
 
 The 75-second Chromium replay with 11 bots and full-rate poses counted 45,123 live poses,
 including 26,013 in run mode. No head pointed upside down. The largest per-bot 95th-percentile

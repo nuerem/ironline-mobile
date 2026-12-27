@@ -3,21 +3,60 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
-  <meta name="theme-color" content="#080b12" />
+  <meta name="theme-color" content="#06090f" />
   <meta name="application-name" content="Call of Forces" />
   <meta name="apple-mobile-web-app-title" content="Call of Forces" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="format-detection" content="telephone=no" />
   <title>Call of Forces — Tactical FPS</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 2 30 9v14L16 30 2 23V9Z' fill='%23090c15' stroke='%23ffc83d' stroke-width='2'/><path d='M16 7 24 16 16 25 8 16Z' fill='none' stroke='%239a6bff' stroke-width='2.5'/><circle cx='16' cy='16' r='2.6' fill='%23ffc83d'/></svg>" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 2 30 9v14L16 30 2 23V9Z' fill='%2306090f' stroke='%23ffb347' stroke-width='2'/><path d='M16 7 24 16 16 25 8 16Z' fill='none' stroke='%232ff0ff' stroke-width='2.5'/><circle cx='16' cy='16' r='2.6' fill='%23ffb347'/></svg>" />
 </head>
 <body>
   <canvas id="game"></canvas>
-  <div id="loading">
-    <div class="eyebrow">Depot Sector</div>
-    <div class="title">CALL OF FORCES</div>
-    <div class="tag">Tactical Shooter</div>
-    <div class="bar"><i></i></div>
-    <div class="msg">Loading</div>
-    <div class="tip">Tip · Double-tap Shift to tactical sprint, then press C to slide.</div>
+  <div id="loading" class="ls" data-phase="splash">
+    <div class="ls-bg" aria-hidden="true"><i class="ls-bg-a"></i><i class="ls-bg-b"></i><i class="ls-bg-c"></i><span class="ls-grid"></span><span class="ls-scan"></span></div>
+    <canvas class="ls-particles" aria-hidden="true"></canvas>
+
+    <section class="ls-splash" aria-label="Call of Forces Mobile">
+      <div class="ls-splash-mark" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div class="ls-splash-title"><span>CALL OF</span><b>FORCES</b><em>MOBILE</em></div>
+      <div class="ls-laser" aria-hidden="true"></div>
+      <div class="ls-credit">CREATED BY GAB</div>
+      <div class="ls-skip">TAP TO SKIP</div>
+    </section>
+
+    <section class="ls-boot">
+      <div class="ls-top">
+        <span class="ls-wordmark">CALL OF FORCES <b>MOBILE</b></span>
+        <span class="ls-tag tag">TACTICAL FPS</span>
+      </div>
+      <div class="ls-reticle" aria-hidden="true"><i class="r1"></i><i class="r2"></i><i class="r3"></i><span></span></div>
+      <div class="ls-boot-head">
+        <span class="ls-eyebrow">DEPLOYING TO</span>
+        <h1>DEPOT SECTOR</h1>
+      </div>
+      <div class="ls-stage-wrap">
+        <span class="ls-stage">INITIALIZING ENGINE</span>
+        <span class="ls-pct">0%</span>
+      </div>
+      <div class="bar ls-bar" role="progressbar" aria-label="Loading progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <i class="ls-fill"></i>
+        <b class="ls-spark" aria-hidden="true"></b>
+        <span class="ls-sheen" aria-hidden="true"></span>
+      </div>
+      <div class="ls-msg-row">
+        <span class="ls-dot" aria-hidden="true"></span>
+        <span class="msg ls-msg">Loading</span>
+      </div>
+      <div class="tip ls-tip">TIP · Hold M to check the three lanes and upper floors on the depot map.</div>
+      <div class="ls-foot">
+        <span class="ls-ver">v2.0.0</span>
+        <span class="ls-credit">CREATED BY GAB</span>
+      </div>
+    </section>
+
+    <div class="ls-flash" aria-hidden="true"></div>
   </div>
   <script type="module" src="./src/main.js"></script>
 </body>

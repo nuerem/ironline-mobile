@@ -1,6 +1,6 @@
 # Quality bar ("game dev bible")
 
-Every change to Ironline is held to these principles:
+Every change to Call of Forces is held to these principles:
 
 1. **Intention and taste in every detail** — cohesive art direction (cf. Intravenous, Hades). Nothing default-looking.
 2. **Meticulous, spare no expense** — check every weapon, every room, every state transition.
@@ -13,7 +13,7 @@ Every change to Ironline is held to these principles:
 Verification: every visual change is checked in screenshots from the shared QA runner (`tools/qa/`, see
 `tools/README.md`) before it lands.
 
-## Art direction: "Ironline — edge of a live war zone"
+## Art direction: "Call of Forces — edge of a live war zone"
 Stormy golden hour after rain: a low warm sun breaks through dark storm clouds; wet asphalt and puddles mirror
 fire and sodium light; haze glows toward the sun; god rays cut through warehouse windows. Beyond the walls a battle
 rages — artillery flashes on the clouds, smoke columns, descending flares, tracer arcs, a helicopter sweeping by.

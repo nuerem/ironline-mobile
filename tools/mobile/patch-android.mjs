@@ -35,9 +35,14 @@ manifest = manifest.replace(/<activity\b([^>]*)>/, (all, attrs) => {
 if (!patchedActivity) throw new Error('AndroidManifest.xml has no <activity> element');
 fs.writeFileSync(manifestPath, manifest);
 
-const javaPath = path.join(root, 'app/src/main/java/com/callofforces/mobile/MainActivity.java');
+const javaPackage = 'com.gab.callofforces';
+const javaRel = `${javaPackage.replace(/\./g, '/')}/MainActivity.java`;
+const javaPath = path.join(root, 'app/src/main/java', javaRel);
+// Remove the legacy upstream package if a previously synced tree still carries it.
+const legacyJava = path.join(root, 'app/src/main/java/com/callofforces/mobile/MainActivity.java');
+if (legacyJava !== javaPath) fs.rmSync(legacyJava, { force: true });
 fs.mkdirSync(path.dirname(javaPath), { recursive: true });
-fs.writeFileSync(javaPath, `package com.callofforces.mobile;
+fs.writeFileSync(javaPath, `package ${javaPackage};
 
 import android.graphics.Color;
 import android.os.Build;
@@ -45,6 +50,7 @@ import android.os.Bundle;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -52,12 +58,35 @@ public class MainActivity extends BridgeActivity {
   public void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
     applyImmersive();
+    applyWebViewLock();
   }
 
   @Override
   public void onWindowFocusChanged(boolean hasFocus) {
     super.onWindowFocusChanged(hasFocus);
-    if (hasFocus) applyImmersive();
+    if (hasFocus) {
+      applyImmersive();
+      applyWebViewLock();
+    }
+  }
+
+  // Disable Android WebView overscroll glow, scrollbars, long-press selection and text zoom so
+  // the full-screen game canvas behaves like a native app rather than a web page.
+  private void applyWebViewLock() {
+    try {
+      WebView webView = getBridge().getWebView();
+      if (webView == null) return;
+      webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+      webView.setVerticalScrollBarEnabled(false);
+      webView.setHorizontalScrollBarEnabled(false);
+      webView.setNestedScrollingEnabled(false);
+      webView.setLongClickable(false);
+      webView.setHapticFeedbackEnabled(false);
+      webView.setOnLongClickListener(v -> true);
+      webView.setBackgroundColor(Color.BLACK);
+    } catch (RuntimeException ignored) {
+      // Bridge is not attached yet; the next focus change retries.
+    }
   }
 
   @SuppressWarnings("deprecation")
@@ -81,6 +110,18 @@ public class MainActivity extends BridgeActivity {
 }
 `);
 
+// Keep the launcher label on-brand even if a custom strings.xml was synced from an older tree.
+const stringsPath = path.join(root, 'app/src/main/res/values/strings.xml');
+if (fs.existsSync(stringsPath)) {
+  let strings = fs.readFileSync(stringsPath, 'utf8');
+  if (/<string name="app_name">[^<]*<\/string>/.test(strings)) {
+    strings = strings.replace(/<string name="app_name">[^<]*<\/string>/, '<string name="app_name">Call of Forces</string>');
+  }
+  if (!/<string name="app_name">/.test(strings)) {
+    strings = strings.replace(/<resources>/, '<resources>\n    <string name="app_name">Call of Forces</string>');
+  }
+  fs.writeFileSync(stringsPath, strings);
+}
 const stylesPath = path.join(root, 'app/src/main/res/values/styles.xml');
 let styles = fs.readFileSync(stylesPath, 'utf8');
 styles = styles.replace(/(<style name="AppTheme\.NoActionBar"[^>]*>)([\s\S]*?)(<\/style>)/, (all, open, body, close) => {
@@ -101,7 +142,7 @@ fs.writeFileSync(stylesPath, styles);
 // Stamp the CI version and a persistent release signing config into the generated module.
 const buildGradlePath = path.join(root, 'app/build.gradle');
 let buildGradle = fs.readFileSync(buildGradlePath, 'utf8');
-const appVersionName = process.env.APP_VERSION_NAME || '1.0.0';
+const appVersionName = process.env.APP_VERSION_NAME || '2.0.0';
 const appVersionCode = process.env.APP_VERSION_CODE || '1';
 if (!/^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/.test(appVersionName)) {
   throw new Error(`Invalid APP_VERSION_NAME: ${appVersionName}`);

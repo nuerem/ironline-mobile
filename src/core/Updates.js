@@ -5,7 +5,7 @@ export const UPDATE_OWNER = 'nuerem';
 export const UPDATE_REPO = 'ironline-mobile';
 export const UPDATE_API_URL = `https://api.github.com/repos/${UPDATE_OWNER}/${UPDATE_REPO}/releases/latest`;
 export const UPDATE_RELEASES_URL = `https://github.com/${UPDATE_OWNER}/${UPDATE_REPO}/releases/latest`;
-export const UPDATE_APK_NAME = 'CallOfForces-Mobile.apk';
+export const UPDATE_APK_NAME = 'CallOfForces-v2.0.0.apk';
 export const UPDATE_APK_URL = `${UPDATE_RELEASES_URL}/download/${UPDATE_APK_NAME}`;
 export const UPDATE_DISMISS_KEY = 'ironline.updateDismissed';
 
@@ -16,7 +16,7 @@ function httpsUrl(value, fallback) {
   } catch { return fallback; }
 }
 
-/** Build code from the release tag: v1.0.6, 1.0.6, build-6 or a plain build number. */
+/** Build code from the release tag (v1.0.6, build-6, plain number) or the release notes build marker. */
 export function parseBuildNumber(tag) {
   const text = String(tag ?? '').trim();
   if (!text) return NaN;
@@ -104,7 +104,7 @@ export async function checkForUpdate({ currentBuild, fetchImpl, signal, timeoutM
 
 /** Version values baked into production bundles by Vite (see vite.config.js). */
 export function bakedAppVersion() {
-  let version = '1.0.0';
+  let version = '2.0.0';
   let build = 0;
   try {
     if (typeof __APP_VERSION__ === 'string' && __APP_VERSION__) version = __APP_VERSION__;

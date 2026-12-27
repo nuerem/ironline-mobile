@@ -155,6 +155,26 @@ function lensDirtTexture(w = 1024, h = 576) {
  * overrides on top (Renderer.features). Keys consumed outside the Renderer (Game.applyGraphicsFeatures):
  * lights, probe, vmShadow, unify, pip, particles, fog.
  * ---------------------------------------------------------------------------------------------- */
+/** Validate persisted benchmark-recommended feature overrides so old or edited saves stay safe. */
+export function sanitizeGfxOverrides(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  const ao = ['Low', 'Medium', 'High'];
+  const bools = ['aoHalf', 'bloom', 'lens', 'pcfLite', 'smaa', 'fog'];
+  for (const k of bools) if (typeof raw[k] === 'boolean') out[k] = raw[k];
+  if (raw.ao === null || ao.includes(raw.ao)) out.ao = raw.ao;
+  if (raw.unify === 'off' || raw.unify === 'lite' || raw.unify === 'full') out.unify = raw.unify;
+  if (raw.particles === false) out.particles = false; else if (raw.particles === true) out.particles = true;
+  for (const k of ['godRays', 'lights', 'pip', 'pipEvery', 'probe', 'shadow', 'vmShadow']) {
+    if (typeof raw[k] === 'number' && Number.isFinite(raw[k]) && raw[k] >= 0) out[k] = Math.round(raw[k]);
+  }
+  if (typeof raw.bloomLevels === 'number' && Number.isFinite(raw.bloomLevels) && raw.bloomLevels > 0) out.bloomLevels = Math.round(Math.min(8, raw.bloomLevels));
+  if (raw.uploadRing === true) out.uploadRing = true;
+  // renderScale is a benchmark-only live override; persistent recommendations use settings.renderScale.
+  if (typeof raw.renderScale === 'number' && raw.renderScale > 0 && raw.renderScale <= 1) out.renderScale = raw.renderScale;
+  return Object.keys(out).length ? out : null;
+}
+
 export const QUALITY_PRESETS = [
   { // Low: genuinely cheap. One-tap PCF, no AO / god rays / probe / viewmodel shadow, 2 point lights, lite materials.
     name: 'Low', ao: null, aoHalf: true, godRays: 0, bloom: true, bloomLevels: 4, lens: true, shadow: 1024, pcfLite: true,
@@ -682,6 +702,8 @@ export class Renderer {
     }
     const lvl = s.qualityAuto !== false && s.adaptiveQuality !== false ? Math.min(ADAPTIVE_STEPS.length, s.adaptiveLevel | 0) : 0;
     for (let i = 0; i < lvl; i++) Object.assign(f, ADAPTIVE_STEPS[i].apply(f, s));
+    // Saved benchmark recommendation ("Best High FPS"): exact per-feature overrides on top of the preset.
+    if (s.gfxOverrides) Object.assign(f, sanitizeGfxOverrides(s.gfxOverrides) || {});
     return Object.assign(f, this.bench);
   }
 
@@ -759,7 +781,8 @@ export class Renderer {
     // Mobile auto presets bound output DPR to keep fill-rate and FSR costs phone-friendly:
     // Low 1.25 (1.0–1.25), Medium 1.5. Manual quality keeps the normal desktop caps.
     const autoMobile = this.gpuInfo?.mobile === true && s.qualityAuto !== false;
-    const mobileCap = autoMobile ? (q === 0 ? 1.25 : q === 1 ? 1.5 : 2) : 2;
+    // Mobile Auto DPR caps: Low 1.0, Medium 1.25, High 1.5 (Ultra stays 2.0); manual quality keeps desktop caps.
+    const mobileCap = autoMobile ? [1, 1.25, 1.5, 1.5][q] : 2;
     const outputCap = Math.min(autoSoftware ? 1 : 2, mobileCap);
     const ratio = fsrOn ? Math.min(dpr, outputCap) : Math.min(dpr, Math.min(PR_CAP[q], outputCap)) * (s.renderScale ?? 1);
     // The output also backs textures. On high-DPI ultrawides a legal

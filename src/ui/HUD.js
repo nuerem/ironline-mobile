@@ -2,6 +2,11 @@ import { tr } from './i18n.js';
 import { DEG } from '../core/MathUtil.js';
 import { overlayBlend, OVERLAY_START, scopeView, SCOPE_DIAMETER_VMIN } from '../render/Zoom.js';
 import { DepotMap } from './DepotMap.js';
+import { MEDALS, medalSvg } from './medals.js';
+import { KillBanner, weaponSvg } from './KillBanner.js';
+import { cardStyle, cardMotif, AVATAR_BY_ID, CARD_BY_ID, FRAME_BY_ID } from '../game/profile/ProfileDefs.js';
+import { operatorById } from '../game/operators/OperatorDefs.js';
+import { skinById, RARITY_META } from '../game/weapons/SkinDefs.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const h = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstChild; };
@@ -34,47 +39,7 @@ function pulse(el, frames, timing) {
   } catch { return null; }
 }
 
-// ---------------------------------------------------------------- medal art
-// Every medal shares one badge silhouette (a clipped shield) so they read as a set; tier sets the
-// colour, the glyph tells you what happened.
-const GLYPH = {
-  crosshair: '<circle cx="32" cy="31" r="10" fill="none" stroke="currentColor" stroke-width="3.2"/><path d="M32 15v8M32 39v8M16 31h8M40 31h8" stroke="currentColor" stroke-width="3.2"/><circle cx="32" cy="31" r="2.6" fill="currentColor"/>',
-  x2: '<text x="32" y="40" text-anchor="middle" font-size="24" font-weight="700" fill="currentColor" font-family="Barlow Condensed, Rajdhani, sans-serif">2×</text>',
-  x3: '<text x="32" y="40" text-anchor="middle" font-size="24" font-weight="700" fill="currentColor" font-family="Barlow Condensed, Rajdhani, sans-serif">3×</text>',
-  x4: '<text x="32" y="40" text-anchor="middle" font-size="22" font-weight="700" fill="currentColor" font-family="Barlow Condensed, Rajdhani, sans-serif">4×+</text>',
-  long: '<path d="M14 40 L46 22" stroke="currentColor" stroke-width="3" stroke-dasharray="4 3"/><circle cx="46" cy="22" r="6" fill="none" stroke="currentColor" stroke-width="3"/>',
-  knife: '<path d="M18 44 L40 20 L46 18 L44 24 L22 46 Z" fill="currentColor"/><path d="M16 42 l6 6" stroke="currentColor" stroke-width="4"/>',
-  frag: '<circle cx="31" cy="35" r="10" fill="currentColor"/><rect x="27" y="20" width="8" height="6" fill="currentColor"/><path d="M35 22 q8 -2 8 8" stroke="currentColor" stroke-width="2.6" fill="none"/>',
-  cross: '<path d="M21 20 L43 42 M43 20 L21 42" stroke="currentColor" stroke-width="5"/>',
-  drop: '<path d="M32 16 C 40 28 43 33 43 37 a11 11 0 0 1 -22 0 c0 -4 3 -9 11 -21z" fill="currentColor"/>',
-  revenge: '<path d="M20 28 a12 12 0 1 1 3 12" stroke="currentColor" stroke-width="3.4" fill="none"/><path d="M14 26 l7 4 l3 -8" fill="currentColor"/>',
-  chev3: '<path d="M20 22 l12 7 l12 -7 M20 30 l12 7 l12 -7 M20 38 l12 7 l12 -7" stroke="currentColor" stroke-width="3.4" fill="none"/>',
-  chev5: '<path d="M20 18 l12 7 l12 -7 M20 26 l12 7 l12 -7 M20 34 l12 7 l12 -7 M20 42 l12 7 l12 -7" stroke="currentColor" stroke-width="3" fill="none"/><circle cx="32" cy="13" r="2.5" fill="currentColor"/>',
-  star: '<path d="M32 15 l4.7 10 l11 1.2 l-8.2 7.4 l2.3 10.8 l-9.8 -5.6 l-9.8 5.6 l2.3 -10.8 l-8.2 -7.4 l11 -1.2z" fill="currentColor"/>',
-};
-const MEDALS = {
-  headshot: { title: 'HEADSHOT', glyph: 'crosshair', tier: 1 },
-  double: { title: 'DOUBLE KILL', glyph: 'x2', tier: 1 },
-  triple: { title: 'TRIPLE KILL', glyph: 'x3', tier: 2 },
-  multi: { title: 'MULTI KILL', glyph: 'x4', tier: 3 },
-  longshot: { title: 'LONGSHOT', glyph: 'long', tier: 1 },
-  melee: { title: 'HUMILIATION', glyph: 'knife', tier: 2 },
-  frag: { title: 'FRAG OUT', glyph: 'frag', tier: 1 },
-  buzzkill: { title: 'BUZZKILL', glyph: 'cross', tier: 2 },
-  firstblood: { title: 'FIRST BLOOD', glyph: 'drop', tier: 2 },
-  revenge: { title: 'REVENGE', glyph: 'revenge', tier: 1 },
-  streak3: { title: 'KILLSTREAK ×3', glyph: 'chev3', tier: 1 },
-  streak5: { title: 'MERCILESS ×5', glyph: 'chev5', tier: 2 },
-  streak10: { title: 'UNSTOPPABLE ×10', glyph: 'star', tier: 3 },
-};
-export { MEDALS };
-export function medalSvg(key, size = 64) {
-  const m = MEDALS[key] || MEDALS.headshot;
-  return `<svg class="medal-svg t${m.tier}" width="${size}" height="${size}" viewBox="0 0 64 64">
-    <path class="rim" d="M32 2 L58 12 L58 36 C58 49 46 58 32 62 C18 58 6 49 6 36 L6 12 Z"/>
-    <path class="face" d="M32 7 L53 15 L53 36 C53 46 44 53 32 57 C20 53 11 46 11 36 L11 15 Z"/>
-    <g class="glyph">${GLYPH[m.glyph]}</g></svg>`;
-}
+export { MEDALS, medalSvg };
 
 const STREAK_UAV = 4;
 const MAP_SIZE = 360, MAP_RADIUS = 45, MAP_SCALE = MAP_SIZE / (2 * MAP_RADIUS);
@@ -170,6 +135,7 @@ export class HUD {
         <div class="equip"><span class="inspect" hidden><kbd>I</kbd><span data-label="Inspect"></span></span><span class="gr"></span><kbd>G</kbd></div>
       </div>
       <div id="death">
+        <div class="killcard" id="killCard"></div>
         <div class="by" data-label="ELIMINATED BY"></div>
         <div class="killer"></div>
         <div class="info"></div>
@@ -182,6 +148,7 @@ export class HUD {
       <div id="lookHint" data-label="Mouse or arrow keys to look · Esc to pause"></div>
     </div>`);
     document.body.appendChild(this.root);
+    this.killBanner = new KillBanner(game, this.root);
     this.depotMap = new DepotMap(this.root);
     const r = this.root;
     this.el = {
@@ -314,6 +281,7 @@ export class HUD {
   reset() {
     this._sbT = 0; // Refresh a held scoreboard on the first frame of the new session.
     this.el.feed.innerHTML = ''; this.feedRows.length = 0;
+    this.killBanner?.reset();
     this._medalEl = this._pendingHit = null;
     this._stopHitPulse();
     this.hitT = this.flashV = 0;
@@ -386,18 +354,29 @@ export class HUD {
     w.k = Math.min(1, 0.55 + amount / 60);
   }
 
-  killfeed(killer, victim, weapon, headshot, mine, type) {
+  killfeed(killer, victim, weapon, headshot, mine, type, meta = null) {
     const g = this.game;
     const team = (a) => (g.mode.teams ? (a?.team === g.player.team ? 'ally' : 'enemy') : a === g.player ? 'ally' : 'enemy');
     const nm = (a) => `<span class="${team(a)}${a === g.player ? ' you' : ''}">${esc(a === g.player ? tr(a.name) : a.name)}</span>`;
     const icon = type === 'grenade' ? '<b class="ic frag"></b>' : type === 'melee' ? '<b class="ic knife"></b>' : '';
-    const row = h(`<div class="row ${mine ? 'mine' : ''}">
+    // Rarity styling from the killer's equipped finish (bots use factory, player carries the skin).
+    const skin = meta?.skinId ? skinById(meta.skinId) : null;
+    const rarity = meta?.rarity || skin?.rarity || 'common';
+    const cls = meta?.cls || '';
+    const pic = type === 'grenade' || type === 'melee' || type === 'fall' || !cls ? icon : `${icon}${weaponSvg(cls, 34)}`;
+    const row = h(`<div class="row ${mine ? 'mine' : ''} r-${rarity}">
+      <i class="rf"></i>
       ${killer ? nm(killer) : ''}
-      <span class="wpn">${icon}${esc(tr(weapon))}</span>${headshot ? `<span class="hs" title="${tr('Headshot')}"></span>` : ''}
+      <span class="wpn">${pic}${esc(tr(weapon))}</span>${headshot ? `<span class="hs" title="${tr('Headshot')}"></span>` : ''}
       ${nm(victim)}</div>`);
     this.el.feed.prepend(row);
     this.feedRows.push({ el: row, t: 7 });
     while (this.el.feed.children.length > 5) this.el.feed.lastChild.remove();
+  }
+
+  /** Top-centre elimination banner (call on player eliminations). */
+  elimination(entry) {
+    this.killBanner?.push(entry);
   }
 
   /** Score tally line ("+100 ENEMY KILLED"); totals accumulate while lines keep coming. */
@@ -572,6 +551,26 @@ export class HUD {
     this._prevWid = w.id;
   }
 
+  /** Killer calling card, rank frame, avatar, operator and weapon blueprint for the death screen. */
+  _killCardHtml(di) {
+    const pr = di.killerProfile;
+    if (!pr) return '';
+    const card = CARD_BY_ID[pr.card] || CARD_BY_ID.midnight;
+    const av = AVATAR_BY_ID[pr.avatar] || AVATAR_BY_ID.vanguard;
+    const fr = FRAME_BY_ID[pr.frame] || FRAME_BY_ID.standard;
+    const op = operatorById(pr.operator || di.killerOperator);
+    const skin = skinById(di.skinId);
+    const rarity = RARITY_META[skin.rarity] || RARITY_META.common;
+    const rank = pr.rank || 'Rookie';
+    return `<div class="kcard-art" style="${cardStyle(card)}">
+        <div class="kcard-motif">${cardMotif(card.id)}</div>
+        <div class="kcard-name"><b>${esc(pr.name || '')}</b><span>${esc(tr(rank))}${pr.level ? ` · LVL ${pr.level}` : ''}</span></div>
+        <div class="kcard-av" style="--fc:${fr.colors?.[1] || '#59c2ff'};--ac:${av.colors?.[1] || '#ffc83d'};--bg:${av.colors?.[0] || '#2a3240'}"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 5 C14 5 9 12 9 21 v9 l4 3 v6 h22 v-6 l4 -3 v-9 C39 12 34 5 24 5z" fill="var(--bg)"/><path d="M13 22 h22 v4 h-8 v-5 h-6 v5 h-8z" fill="var(--ac)"/><path d="M17 35 h14 v7 h-14z" fill="var(--bg)"/></svg></div>
+      </div>
+      <div class="kcard-row"><span class="kcard-op" style="--c:${op.accent || '#ffc83d'}">${esc(tr(op.name))}</span>
+        <span class="kcard-wpn r-${skin.rarity}" style="--r:${rarity.color}">${di.weaponCls ? weaponSvg(di.weaponCls, 44) : ''}<b>${esc(tr(di.weapon))}</b>${skin.id !== 'factory' ? `<em>${esc(skin.name)}</em>` : ''}</span></div>`;
+  }
+
   // ---------------------------------------------------------------- per frame
   update(dt) {
     const g = this.game, p = g.player, w = g.currentWeapon;
@@ -663,6 +662,7 @@ export class HUD {
       if (this.bannerT <= 0) { this.el.banner.innerHTML = ''; this.el.banner.className = ''; }
     }
     if (this.medalT <= 0 && this.medalQueue.length) { this._showMedal(this.medalQueue.shift()); this.medalT = 1.15; }
+    this.killBanner?.update(dt);
 
     // Damage arcs (relative to current yaw).
     for (const [k, wd] of this.wedges) {
@@ -731,6 +731,8 @@ export class HUD {
         d.querySelector('.killer').textContent = self ? tr(di.weapon) : k.name;
         d.querySelector('.killer').className = 'killer' + (self ? ' self' : '');
         d.querySelector('.info').innerHTML = self ? '' : `<span>${esc(tr(di.weapon))}</span>${di.headshot ? `<span class="hs">${tr('HEADSHOT')}</span>` : ''}<span>${Math.round(di.distance)} m</span>`;
+        const kc = d.querySelector('.killcard');
+        if (kc) kc.innerHTML = self ? '' : this._killCardHtml(di);
         const khp = d.querySelector('.khp');
         khp.style.display = self ? 'none' : '';
         khp.querySelector('i').style.transform = `scaleX(${(di.killerHp || 0) / 100})`;

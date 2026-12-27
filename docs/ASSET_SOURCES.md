@@ -1,4 +1,4 @@
-# Asset sources — vetted catalogue for Ironline
+# Asset sources — vetted catalogue for Call of Forces
 
 > **Historical shopping list (asset-scout pass, 2026-10-08).** It is not the list of shipped assets: the README
 > "Credits & licences" section is authoritative for what is in `public/assets/`. Statements such as "already used"

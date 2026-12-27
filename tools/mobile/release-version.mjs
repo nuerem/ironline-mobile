@@ -8,14 +8,13 @@ if (!Number.isSafeInteger(runNumber) || runNumber < 1) {
   console.error('GITHUB_RUN_NUMBER must be a positive integer.');
   process.exit(1);
 }
-const base = String(pkg.version || '1.0.0').split('.');
-if (base.length < 2 || !base.slice(0, 2).every((part) => /^\d+$/.test(part))) {
-  console.error('package.json version must start with major.minor.');
+const versionName = String(pkg.version || '').trim();
+if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(versionName)) {
+  console.error('package.json version must be a semantic major.minor.patch version.');
   process.exit(1);
 }
-const versionName = `${base[0]}.${base[1]}.${runNumber}`;
 if (versionName.length > 64) {
-  console.error('Generated versionName is too long for Android.');
+  console.error('package.json version is too long for Android.');
   process.exit(1);
 }
 console.log(`APP_VERSION_NAME=${versionName}`);

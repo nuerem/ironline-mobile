@@ -69,7 +69,9 @@ test('CI workflow publishes signed GitHub releases with the persistent signing s
   assert.match(workflow, /node tools\/mobile\/release-version\.mjs >> "\$GITHUB_ENV"/);
   assert.match(workflow, /assembleDebug assembleRelease/);
   assert.match(workflow, /APKSIGNER" verify --verbose --print-certs/);
-  assert.match(workflow, /CallOfForces-Mobile\.apk/);
+  assert.match(workflow, /CallOfForces-v2\.0\.0\.apk/);
+  assert.match(workflow, /name: CallOfForces-v2\.0\.0-debug-apk/);
+  assert.match(workflow, /name: CallOfForces-v2\.0\.0-release-apk/);
   assert.match(workflow, /gh release create "\$TAG"/);
   assert.match(workflow, /gh release upload "\$TAG".*--clobber/);
 });
@@ -85,9 +87,10 @@ test('release version script emits monotonic Android version fields', () => {
     return [line.slice(0, at), line.slice(at + 1)];
   }));
   assert.equal(fields.APP_VERSION_CODE, '42');
+  assert.equal(fields.APP_VERSION_NAME, PKG.version);
+  assert.equal(fields.APP_VERSION_NAME, '2.0.0');
+  assert.equal(fields.APP_RELEASE_TAG, 'v2.0.0');
   assert.equal(fields.APP_RELEASE_TAG, `v${fields.APP_VERSION_NAME}`);
-  const [major, minor] = String(PKG.version).split('.');
-  assert.equal(fields.APP_VERSION_NAME, `${major}.${minor}.42`);
 
   const missing = spawnSync(process.execPath, [VERSION_SCRIPT], {
     env: { ...process.env, GITHUB_RUN_NUMBER: '' },
@@ -99,7 +102,7 @@ test('release version script emits monotonic Android version fields', () => {
 
 test('Android patch stamps version, persistent signing and immersive config idempotently', (t) => {
   const files = fixture(t);
-  const env = { ...process.env, APP_VERSION_NAME: '1.0.42', APP_VERSION_CODE: '42' };
+  const env = { ...process.env, APP_VERSION_NAME: '2.0.0', APP_VERSION_CODE: '42' };
   for (let pass = 0; pass < 2; pass++) {
     const run = spawnSync(process.execPath, [PATCH_SCRIPT], { cwd: files.dir, env, encoding: 'utf8' });
     assert.equal(run.status, 0, run.stderr);
@@ -107,7 +110,7 @@ test('Android patch stamps version, persistent signing and immersive config idem
 
   const gradle = readFileSync(files.gradle, 'utf8');
   assert.match(gradle, /versionCode 42\n/);
-  assert.match(gradle, /versionName "1\.0\.42"\n/);
+  assert.match(gradle, /versionName "2\.0\.0"\n/);
   assert.equal((gradle.match(/signingConfigs\s*\{/g) || []).length, 1);
   assert.equal((gradle.match(/signingConfig signingConfigs\.release/g) || []).length, 1);
   assert.match(gradle, /storeFile file\(System\.getenv\("ANDROID_KEYSTORE_FILE"\)\)/);
@@ -127,10 +130,15 @@ test('Android patch stamps version, persistent signing and immersive config idem
   assert.match(styles, /windowLayoutInDisplayCutoutMode">shortEdges/);
   assert.match(styles, /windowFullscreen">true/);
 
-  const java = join(files.android, 'app/src/main/java/com/callofforces/mobile/MainActivity.java');
+  const java = join(files.android, 'app/src/main/java/com/gab/callofforces/MainActivity.java');
   assert.equal(existsSync(java), true);
-  assert.match(readFileSync(java, 'utf8'), /package com\.callofforces\.mobile;/);
-  assert.match(readFileSync(java, 'utf8'), /applyImmersive\(\)/);
+  const javaSource = readFileSync(java, 'utf8');
+  assert.match(javaSource, /package com\.gab\.callofforces;/);
+  assert.match(javaSource, /applyImmersive\(\)/);
+  assert.match(javaSource, /setOverScrollMode\(View\.OVER_SCROLL_NEVER\)/);
+  assert.match(javaSource, /setOnLongClickListener/);
+  assert.match(javaSource, /LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES/);
+  assert.equal(existsSync(join(files.android, 'app/src/main/java/com/callofforces/mobile/MainActivity.java')), false);
 
   const bad = spawnSync(process.execPath, [PATCH_SCRIPT], {
     cwd: files.dir, env: { ...env, APP_VERSION_CODE: '0' }, encoding: 'utf8',

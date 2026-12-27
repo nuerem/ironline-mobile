@@ -250,7 +250,7 @@ in Bash to verify the framing, quick turns, both inspection holds and sampled co
 We also reviewed the turn and pause in two VALORANT cosmetics clips
 ([first](https://valorant.dyn.riotcdn.net/x/videos/release-13.11/86cde36e-4ab1-7a46-9b90-23a2c3690d53_default_universal.mp4),
 [second](https://valorant.dyn.riotcdn.net/x/videos/release-13.11/d9fe3b9b-6d9e-451f-84bd-b85d7f91a106_default_universal.mp4)).
-Ironline uses its own animation curves, geometry and materials. No reference frames are shipped.
+Call of Forces uses its own animation curves, geometry and materials. No reference frames are shipped.
 
 ### Shot feedback in motion
 
@@ -293,7 +293,7 @@ colored fringe, so a large white core can't hide a red halo.
 | Peak vertical travel of the zoomed model reference point at 1920×1080 | 1.4 px | 3.2 px | 17.0 px |
 | Rotation remaining 150 ms after the tap, as a share of peak rotation | 22% | 37% | 37% |
 
-These are Ironline simulation measurements. The first row includes idle motion. The second
+These are Call of Forces simulation measurements. The first row includes idle motion. The second
 tracks the rotation curve directly. During sustained fire, vertical travel between the
 highest and lowest positions measured 10–14 px at the sampled 30–240 Hz refresh rates. Run
 `node --test tools/qa/{kick,flash,optic_contact,carry_framing}_motion.mjs tools/qa/zoom_overlay.test.mjs`
@@ -344,7 +344,7 @@ Vaults and climbs reset it as soon as traversal starts.
 In the [Rainbow Six Siege Y11S4 trailer](https://store.steampowered.com/app/359550/)
 at 01:00.900–01:01.383 the pillar rotates left as the foreground rolls right.
 The center dot stays steady. The opposite pose appears at 00:15.200–00:15.550.
-The roughly 8° roll is an estimate from the footage. Ironline uses a quicker
+The roughly 8° roll is an estimate from the footage. Call of Forces uses a quicker
 transition, reaching over 90% of the pose in 0.2 seconds from rest.
 The HUD stays level. Reduce Motion cuts the tilt to one quarter and preserves the reach.
 

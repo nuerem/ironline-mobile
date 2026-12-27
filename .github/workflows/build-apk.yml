@@ -100,13 +100,13 @@ jobs:
       - name: Prepare release artifacts
         run: |
           mkdir -p release
-          cp android/app/build/outputs/apk/release/app-release.apk release/CallOfForces-Mobile.apk
-          sha256sum release/CallOfForces-Mobile.apk > release/CallOfForces-Mobile.apk.sha256
+          cp android/app/build/outputs/apk/release/app-release.apk release/CallOfForces-v2.0.0.apk
+          sha256sum release/CallOfForces-v2.0.0.apk > release/CallOfForces-v2.0.0.apk.sha256
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: CallOfForces-Mobile-debug-apk
+          name: CallOfForces-v2.0.0-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
@@ -114,10 +114,10 @@ jobs:
       - name: Upload signed release APK
         uses: actions/upload-artifact@v4
         with:
-          name: CallOfForces-Mobile-release-apk
+          name: CallOfForces-v2.0.0-release-apk
           path: |
-            release/CallOfForces-Mobile.apk
-            release/CallOfForces-Mobile.apk.sha256
+            release/CallOfForces-v2.0.0.apk
+            release/CallOfForces-v2.0.0.apk.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -129,8 +129,8 @@ jobs:
           set -euo pipefail
           REPO="${{ github.repository }}"
           TAG="$APP_RELEASE_TAG"
-          APK="release/CallOfForces-Mobile.apk"
-          SUM="release/CallOfForces-Mobile.apk.sha256"
+          APK="release/CallOfForces-v2.0.0.apk"
+          SUM="release/CallOfForces-v2.0.0.apk.sha256"
           SHA="$(awk '{print $1}' "$SUM")"
           cat > release-notes.md <<EOF
           ## Call of Forces ${APP_VERSION_NAME}
@@ -139,7 +139,7 @@ jobs:
 
           This APK is signed with the same Call of Forces release key as earlier builds, so Android can install it directly over an existing Call of Forces installation. Builds that include the update notifier check for newer releases and show a notice in the main menu with a download link.
 
-          **Download:** \`CallOfForces-Mobile.apk\`
+          **Download:** \`CallOfForces-v2.0.0.apk\`
           **SHA-256:** \`${SHA}\`
           EOF
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then

@@ -1,6 +1,6 @@
 # Art pipeline — how every asset is made to belong
 
-Ironline's look: **stormy golden hour just after rain** at the edge of a war zone. Photoreal CC0 scans
+Call of Forces's look: **stormy golden hour just after rain** at the edge of a war zone. Photoreal CC0 scans
 (Poly Haven / ambientCG) only look like one world if they share one material response, one weathering
 layer, one light and one grade. This file is the contract; follow it for anything you add.
 

@@ -23,6 +23,9 @@ import { reticleTex, glowTex } from '../../render/ProcTex.js';
 import { FlashBurst } from '../../render/FlashBurst.js';
 import { Impulse } from './Impulse.js';
 import { PlayerBody } from '../PlayerBody.js';
+import { skinById, reactiveStage } from './SkinDefs.js';
+import { makeSkinMaterial, updateSkinUniforms } from './SkinMaterial.js';
+import { operatorById } from '../operators/OperatorDefs.js';
 
 const V = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 const opticHousing = id => ATTACHMENTS[id]?.housing ?? id;
@@ -30,9 +33,9 @@ const paneRadius = (lens, matrix) => lens.geometry.parameters.radius * _pv.setFr
 
 // Key the rendered parts in the stable slot order from computeStats.
 // Different lens powers can share a housing, arms and animation resources.
-function rigKey(weapon) {
+function rigKey(weapon, skinId = 'factory') {
   const { att } = weapon.stats;
-  return weapon.id + JSON.stringify({ ...att, optic: opticHousing(att.optic) });
+  return weapon.id + JSON.stringify({ ...att, optic: opticHousing(att.optic), skin: skinId });
 }
 
 // Keep the brief reflection on the actual lens, below the central marker.
@@ -502,20 +505,65 @@ export class ViewModel {
 
   // ------------------------------------------------------------------ rig build
   /** Build (or fetch cached) rig for weapon id + loadout. */
+  _skinFor(weapon) { return this.game.settings?.skins?.[weapon?.id] || 'factory'; }
+
+  /** Re-skin a freshly cloned rig gun + first-person sleeves for the active finish / operator. */
+  _skinRig(weapon, gun, rig, fp, rigKeyText) {
+    const skin = skinById(this._skinFor(weapon));
+    const stage = reactiveStage(skin, this.game.match?.streak || 0);
+    rig.skin = skin; rig.skinId = skin.id; rig.skinMats = [];
+    const cache = new Map();
+    const convert = (m) => {
+      if (!m) return m;
+      if (!cache.has(m)) cache.set(m, makeSkinMaterial(m, skin, { stage, time: this.game.time || 0 }));
+      const sk = cache.get(m);
+      if (!sk) return m;
+      rig.skinMats.push(sk); rig.owned.add(sk);
+      return sk;
+    };
+    if (skin.id !== 'factory') gun.traverse((o) => {
+      if (!o.isMesh) return;
+      o.material = Array.isArray(o.material) ? o.material.map(convert) : convert(o.material);
+    });
+    if (rigKeyText) rig.keyText = rigKeyText;
+  }
+
+  /** Tint first-person sleeves / gloves / static arms for the equipped operator kit. */
+  _tintArms(rig) {
+    const op = operatorById(this.game.settings?.profile?.operator);
+    if (!op?.sleeve) return;
+    const mesh = rig.fp?.mesh;
+    if (!mesh) return;
+    const src = mesh.material;
+    if (!src) return;
+    const color = new THREE.Color().setRGB(
+      Math.min(1, 0.12 + op.sleeve[0] * 1.2), Math.min(1, 0.12 + op.sleeve[1] * 1.2), Math.min(1, 0.12 + op.sleeve[2] * 1.2),
+      THREE.LinearSRGBColorSpace);
+    const clone = (m) => {
+      const c = m.clone(); c.userData = { ...m.userData };
+      if (c.color) c.color.lerp(color, 0.55);
+      rig.owned.add(c);
+      return c;
+    };
+    mesh.material = Array.isArray(src) ? src.map(clone) : clone(src);
+  }
+
   getRig(weapon) {
-    const key = rigKey(weapon);
+    const skinId = this._skinFor(weapon);
+    const keyText = rigKey(weapon, skinId);
+    const key = keyText;
     const cached = this.rigs.get(key);
     if (cached) {
       cached.weapon = weapon;
       cached.stats = weapon.stats;
       return cached;
     }
-    const rig = this._buildRig(weapon);
+    const rig = this._buildRig(weapon, key);
     this.rigs.set(key, rig);
     return rig;
   }
 
-  _buildRig(weapon) {
+  _buildRig(weapon, keyText = null) {
     const s = weapon.stats;
     const modelKey = s.model;
     const src = this.models.src[modelKey];
@@ -541,6 +589,7 @@ export class ViewModel {
     if (tune.gunTint) gun.traverse((o) => { if (o.isMesh && !o.material.userData.vmTinted) { o.material.userData.vmTinted = true; o.material.color.multiplyScalar(tune.gunTint); } });
 
     const rig = { root, gun, weapon, pose, poseKey, sidearm, scale, kind: pose.kind, stats: s, tune, owned: new Set() };
+    this._skinRig(weapon, gun, rig, fp, keyText);
     // Only the procedural factories below allocate fresh geometries. Their lit
     // materials come from M(), while the two unlit accents belong to the rig.
     // Authored meshes and the bevelled optic base are shared across rigs.
@@ -712,6 +761,7 @@ export class ViewModel {
         if (o.isSkinnedMesh) rig.owned.add(o.skeleton);
       });
       prepareSleeves(rig.fp);
+      this._tintArms(rig);
       root.add(rig.fp.object);
       rig.pump = find(gun, 'Pump');
       rig.pumpHome = rig.pump ? rig.pump.position.clone() : null;
@@ -1060,7 +1110,7 @@ export class ViewModel {
   }
 
   invalidate(weaponId, replacement) {
-    const keep = replacement?.id === weaponId ? rigKey(replacement) : null;
+    const keep = replacement?.id === weaponId ? rigKey(replacement, this._skinFor(replacement)) : null;
     for (const [k, r] of this.rigs) if (r.weapon.id === weaponId && k !== keep) {
       r.aim.reticle?.removeFromParent();
       // These move between roots. A detached root must not stay alive through
@@ -1180,6 +1230,9 @@ export class ViewModel {
     if (!this.rig) return;
     this._presented = this.game.renderer.renderer.info.render.frame !== this._offFrame; // see _updateLighting
     this.time += dt;
+    if (this.rig.skinMats?.length) {
+      updateSkinUniforms(this.rig.skinMats, { time: this.time, stage: reactiveStage(this.rig.skin, this.game.match?.streak || 0) });
+    }
     this._updateRig(dt, ctx);
   }
 

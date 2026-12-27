@@ -321,22 +321,36 @@ export class Match {
         const medals = [];
         if (this._multi === 2) { lines.push(['DOUBLE KILL', 50]); medals.push('double'); }
         if (this._multi === 3) { lines.push(['TRIPLE KILL', 75]); medals.push('triple'); }
-        if (this._multi >= 4) { lines.push(['MULTI KILL', 100]); medals.push('multi'); }
+        if (this._multi >= 4) { lines.push(['QUAD KILL', 125]); medals.push('quad', 'multi'); }
         if (info.headshot) medals.push('headshot');
+        const wcls = info.weapon ? (WEAPONS[info.weapon]?.cls || '') : '';
+        // Sniper / shotgun kills are one-shot eliminations whenever the target drops in a single hit.
+        if (info.oneShot || (/sniper|shotgun/i.test(wcls) && info.type !== 'melee' && info.type !== 'grenade')) medals.push('oneshot');
         if ((info.distance ?? 0) > 50) medals.push('longshot');
-        if (info.type === 'melee') medals.push('melee');
+        if (info.type === 'melee' && info.backstab) { lines.push(['BACKSTAB', 50]); medals.push('backstab'); }
+        else if (info.type === 'melee') medals.push('melee');
         if (info.type === 'grenade') medals.push('frag');
         if (victimStreak >= 3) medals.push('buzzkill');
         if (isFirstBlood) medals.push('firstblood');
         if (this.revengeTarget === victim) { lines.push(['REVENGE', 25]); medals.push('revenge'); this.revengeTarget = null; }
+        // Fury: three eliminations inside a three second window.
+        this._fury = (this._fury || []).filter((t) => now - t < 3);
+        this._fury.push(now);
+        if (this._fury.length === 3) { lines.push(['FURY KILL', 75]); medals.push('fury'); }
         if (this.streak === 3) medals.push('streak3');
         if (this.streak === 5) medals.push('streak5');
-        if (this.streak === 10) medals.push('streak10');
+        if (this.streak === 10) { medals.push('streak10', 'unstoppable'); lines.push(['UNSTOPPABLE', 100]); }
+        if (this.streak === 20) { medals.push('nuclear'); lines.push(['NUCLEAR', 250]); }
         const pts = lines.reduce((t, l) => t + l[1], 0);
         killer.stats.score += pts;
         for (const [txt, p] of lines) hud.score(txt, p);
         for (const m of medals) { hud.medal(m); ms.medals[m] = (ms.medals[m] || 0) + 1; }
+        const sid = g.settings.skins?.[info.weapon] || 'factory';
         hud.killConfirm(victim, info.headshot);
+        hud.elimination?.({
+          victim: victim === g.player ? 'You' : (victim.name || 'Enemy'), weapon: weaponName, cls: wcls, skinId: sid,
+          headshot: !!info.headshot, distance: info.distance ?? 0, type: info.type || 'bullet', medals, streak: this.streak,
+        });
         hud.streak(this.streak);
         if (this.streak === 4) {
           g.uavTime = 30;
@@ -346,13 +360,17 @@ export class Match {
       } else {
         killer.stats.score += lines.reduce((t, l) => t + l[1], 0);
       }
+      // Bots carry their own finishes so their kill-feed bars and death cards read with rarity colour.
+      if (killer !== g.player) g.matchStats.botKills = (g.matchStats.botKills || 0) + 1;
       if (mode.teams && !mode.control) mode.score[killer.team === 0 ? 0 : 1]++;
     } else {
       // Suicide / environment.
       victim.stats.score = Math.max(0, victim.stats.score - 50);
     }
     if (victim === g.player) { this.streak = 0; hud.streak(0); this.revengeTarget = killer && killer !== victim ? killer : null; }
-    hud.killfeed(killer && killer !== victim ? killer : null, victim, weaponName, info.headshot, killer === g.player || victim === g.player, info.type);
+    const wclsFeed = info.weapon ? (WEAPONS[info.weapon]?.cls || '') : '';
+    const kSkin = killer && killer !== g.player ? (killer.skinId || 'factory') : (killer === g.player ? (g.settings.skins?.[info.weapon] || 'factory') : 'factory');
+    hud.killfeed(killer && killer !== victim ? killer : null, victim, weaponName, info.headshot, killer === g.player || victim === g.player, info.type, { skinId: kSkin, cls: wclsFeed });
     if (mode.control) return;
     // Score-limit warnings + victory check.
     const lim = mode.scoreLimit;

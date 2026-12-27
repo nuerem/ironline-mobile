@@ -2550,7 +2550,7 @@ node --import ./tools/perf/player_counts.mjs tools/qa/eye_clearance.mjs
 
 ### Live diagnostics
 
-**Settings → Video → Save report** downloads `ironline-match-timings.json`. The current match report keeps
+**Settings → Video → Save report** downloads `call-of-forces-match-timings.json`. The current match report keeps
 the peak, the worst frame of at least 50 ms and the last 16 such intervals. It splits update time across
 the player and match, bots, navigation, world physics, camera and visibility, hands, effects, and HUD and
 settings. The `probeReadPending` flag records a lighting read still in flight at the end of that

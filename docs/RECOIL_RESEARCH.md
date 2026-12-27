@@ -1,11 +1,11 @@
-# Recoil & spread research (Ironline weapon feel)
+# Recoil & spread research (Call of Forces weapon feel)
 
 > **Status:** sections 1–2 are research notes; section 3 (implementation and per-weapon table) matches the current
 > code (`WeaponDefs.js` `rc`, `Recoil.js`); section 4 lists proposals not yet built.
 
 The goal is guns that climb up and slightly right the way real rifles do. Controlling that should take skill,
 and taps and short bursts should beat spraying past about 15 m without the game ever feeling unfair. This
-document collects what realistic and competitive shooters do, the real-world physics behind it, and how Ironline
+document collects what realistic and competitive shooters do, the real-world physics behind it, and how Call of Forces
 maps both onto code (`src/game/weapons/WeaponDefs.js` `rc`, `Weapon.js`, `Recoil.js`, `Bot._recoilComp`).
 
 > Source note: most studio pages (BI wiki, dev.arma3.com, joinsquad.com, ubisoft.com, thefirearmblog) were
@@ -61,7 +61,7 @@ controllability problem "greatly worsens".
 **Recoil per cartridge** (free recoil, computed with the SAAMI-style momentum formula, gas velocity 4000 fps for
 rifles and 1.5x muzzle for pistols/shotgun; the impulse drives per-shot muzzle rise):
 
-| Cartridge / gun (loaded mass) | Impulse N·s | Free recoil ft·lbf | Ironline `rc.up` (deg/shot ADS) |
+| Cartridge / gun (loaded mass) | Impulse N·s | Free recoil ft·lbf | Call of Forces `rc.up` (deg/shot ADS) |
 |---|---|---|---|
 | 9x19 124 gr / MP5 (6.6 lb), roller-delayed | 3.3 | 1.3 | 0.20 (softest; roller delay + low mass bolt) |
 | 5.45x39 / RPK-74 (11 lb) | 5.1 | 1.9 | 0.30 (heavy gun, low impulse; builds over a long string) |
@@ -78,7 +78,7 @@ rifles and 1.5x muzzle for pistols/shotgun; the impulse drives per-shot muzzle r
 Published comparisons agree: 5.56 is about 3-6 ft·lbf, 7.62x39 is about 30-40% more than 5.56, and .308 is
 about 13-20 ft·lbf depending on load and rifle weight.
 
-## 3. What Ironline does (implementation)
+## 3. What Call of Forces does (implementation)
 
 **Per-shot recoil** (`Weapon.recoilShape`, profile `rc` in `WeaponDefs.js`), in degrees, aimed and standing:
 - vertical `up x shape(i) x (1 +- vj)`, where `shape` = `first` on shot 0 (the jump), climbing 1.04-1.2 over
@@ -120,7 +120,7 @@ does not change that angle.
 
 [EA’s Battlefield 6 update 1.3.3.0](https://www.ea.com/games/battlefield/battlefield-6/news/battlefield-6-game-update-1-3-3-0)
 reports a 14% average increase in dispersion growth with emphasis on the first follow-up.
-Ironline raises the aimed contribution from 40% to 46%, removes the two-shot grace period
+Call of Forces raises the aimed contribution from 40% to 46%, removes the two-shot grace period
 and sets the starting angles separately using [Depot hit tests](QA_REPORT.md#checked-on-this-revision).
 The update does not specify starting angles.
 

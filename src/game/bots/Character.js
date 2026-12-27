@@ -684,8 +684,60 @@ export class CharacterTemplate {
     prepareBotMaps(this.gunModels.fp?.[key], this.gunModels.assets?.textureBudget?.bot).catch(() => keepOriginalMaps(src));
   }
 
-  instance(team, { player = false } = {}) {
-    return new Character(this, team, player);
+  instance(team, { player = false, operator = null } = {}) {
+    return new Character(this, team, player, operator);
+  }
+
+  /**
+   * Material set for an operator kit (OperatorDefs.js) on a side. Non-textured rigs rebuild the
+   * procedural cloth/armor materials with the operator palette; textured rigs tint their cloned
+   * materials. Cached per operator + side so bots sharing a kit share materials.
+   */
+  operatorMaterials(side, op) {
+    if (!op || !op.colors) return this.materials[side];
+    this._opMats ||= new Map();
+    const key = side + ':' + op.id;
+    if (this._opMats.has(key)) return this._opMats.get(key);
+    const base = this.materials[side], set = {};
+    const catOf = (name) => /cloth/i.test(name) ? 'clothes' : /fabric/i.test(name) ? 'fabric'
+      : /armor|plate|vest|rig/i.test(name) ? 'armor' : /element|glove|balaclava|skin/i.test(name) ? 'elements' : null;
+    let matched = 0;
+    for (const [name, m] of Object.entries(base)) {
+      if (name === '__band') { set.__band = m; continue; }
+      const cat = catOf(name);
+      if (!cat) { set[name] = m; continue; }
+      matched++;
+      if (this.textured) {
+        const c = m.clone(); c.userData = { ...m.userData };
+        const f = op.colors[cat];
+        const tint = new THREE.Color().setRGB(
+          Math.min(2.4, 0.25 + f[0] * 9), Math.min(2.4, 0.25 + f[1] * 9), Math.min(2.4, 0.25 + f[2] * 9));
+        c.color.multiply(tint);
+        if (op.glow && cat === 'armor') { c.emissive = new THREE.Color(op.accent); c.emissiveIntensity = op.glow.intensity * 0.3; }
+        set[name] = c;
+      } else {
+        const look = PALETTES[side]?.[name] || PALETTES.common[name] || [[0.1, 0.1, 0.1], 0.7, 0, 0.3, 25, 0.5];
+        const camo = (cat === 'clothes' || cat === 'fabric') ? { a: op.colors.camoA, b: op.colors.camoB } : null;
+        const c = soldierMaterial({ name }, [op.colors[cat], ...look.slice(1)], camo);
+        if (op.glow && (name === 'Soldier_Armor' || name === 'Soldier_Elements')) {
+          c.emissive = new THREE.Color(op.glow.color); c.emissiveIntensity = op.glow.intensity * 0.3;
+        }
+        set[name] = c;
+      }
+    }
+    // Textured rigs with unknown material names: tint the broad cloth/body materials as a fallback.
+    if (!matched && this.textured) {
+      const f = op.colors.clothes, tint = new THREE.Color().setRGB(0.3 + f[0] * 9, 0.3 + f[1] * 9, 0.3 + f[2] * 9);
+      for (const [name, m] of Object.entries(base)) {
+        if (name === '__band' || /eye|head|skin|flesh|glass/i.test(name)) { set[name] = m; continue; }
+        const c = m.clone(); c.userData = { ...m.userData }; c.color.multiply(tint); set[name] = c;
+      }
+    }
+    if (op.glow && set.__band) {
+      const tb = set.__band.clone(); tb.emissive = new THREE.Color(op.glow.color); tb.emissiveIntensity = op.glow.intensity * 0.5; set.__band = tb;
+    }
+    this._opMats.set(key, set);
+    return set;
   }
 }
 
@@ -867,10 +919,11 @@ function skipBoneDraws(node) {
 }
 
 export class Character {
-  constructor(tpl, team, player = false) {
+  constructor(tpl, team, player = false, operator = null) {
     this.tpl = tpl;
     this.team = team;
     this.player = player;
+    this.operator = operator;
     this.root = player ? new THREE.Group() : new BotRoot();
     this.root.rotation.order = 'YXZ';
     // Pivot at the feet: used for whole-body topples on death.
@@ -884,7 +937,7 @@ export class Character {
     if (this.pivot.isLOD) this.pivot.addLevel(model);
     else this.pivot.add(model);
     const side = team === 0 ? 'friendly' : 'enemy';
-    const mats = tpl.materials[side];
+    const mats = operator ? tpl.operatorMaterials(side, operator) : tpl.materials[side];
     const skinByInverses = new Map();
     model.traverse((o) => {
       if (!o.isMesh) return;

@@ -6,6 +6,7 @@
   --tc-scale: 1;
   --tc-opacity: 0.88;
   --tc-fit: 1;
+  --tc-item-opacity: 1;
   --tc-purple: #8b5cf6;
   --tc-purple2: #a78bfa;
   --tc-purple3: #c4b5fd;
@@ -81,11 +82,11 @@ html.touch-mode #hud #fps {
   z-index: 1;
   pointer-events: auto;
   border-radius: 50%;
-  opacity: calc(var(--tc-opacity) * 0.42);
+  opacity: calc(var(--tc-opacity) * var(--tc-item-opacity, 1) * 0.42);
   transition: opacity 0.12s ease;
   will-change: left, top;
 }
-.tc-stick.active { opacity: var(--tc-opacity); transition: none; }
+.tc-stick.active { opacity: calc(var(--tc-opacity) * var(--tc-item-opacity, 1)); transition: none; }
 .tc-ring {
   position: absolute;
   inset: 0;
@@ -249,6 +250,10 @@ html.touch-mode #hud #fps {
 .tc-vital-ammo b.low { color: #fbbf24; }
 .tc-vital-ammo b.empty { color: #fb7185; }
 
+/* Optional lean buttons (Settings → Touch controls → Lean buttons). Hidden in gameplay, visible while editing. */
+#touchControls.lean-off:not(.editing) .tc-lean-l,
+#touchControls.lean-off:not(.editing) .tc-lean-r { display: none; }
+
 /* Right-thumb circular action cluster. */
 .tc-cluster {
   position: absolute;
@@ -275,7 +280,7 @@ html.touch-mode #hud #fps {
   white-space: nowrap;
   -webkit-appearance: none;
   appearance: none;
-  opacity: var(--tc-opacity);
+  opacity: calc(var(--tc-opacity) * var(--tc-item-opacity, 1));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.28),
     inset 0 -8px 14px rgba(10, 6, 24, 0.45),
@@ -370,11 +375,12 @@ html.touch-mode #hud #fps {
 .tc-left-fire .tc-label { font-size: clamp(8px, calc(var(--tc-size) * var(--tc-scale, 1) * var(--tc-s, 1) * var(--tc-fit, 1) * 0.15), 12px); letter-spacing: 0.1em; }
 
 /* ---------- Edit layout mode ---------- */
+#touchControls.editing { z-index: 40; }
 #touchControls.editing::before {
   content: '';
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at 50% 46%, rgba(20, 10, 40, 0.35), rgba(4, 2, 10, 0.72));
+  background: radial-gradient(circle at 50% 46%, rgba(20, 10, 40, 0.28), rgba(4, 2, 10, 0.68));
   pointer-events: none;
 }
 #touchControls.editing .tc-zone { pointer-events: none; }
@@ -402,10 +408,29 @@ html.touch-mode #hud #fps {
 #touchControls.editing [data-tc-id].selected {
   z-index: 5;
   border-color: #f5d0fe;
-  outline: 2px solid rgba(240, 171, 252, 0.75);
+  outline: 2px solid rgba(240, 171, 252, 0.9);
   outline-offset: 4px;
-  box-shadow: 0 0 24px rgba(192, 132, 252, 0.65);
+  box-shadow: 0 0 0 5px rgba(240, 171, 252, 0.16), 0 0 24px rgba(192, 132, 252, 0.65);
 }
+#touchControls.editing [data-tc-id].dragging {
+  z-index: 7;
+  cursor: grabbing;
+  outline: 2px solid #ffc83d;
+  outline-offset: 5px;
+  box-shadow: 0 0 0 6px rgba(255, 200, 61, 0.18), 0 0 28px rgba(255, 200, 61, 0.55);
+}
+/* Selection grip: a clear drag indicator on every movable control while editing. */
+.tc-grip { display: none; position: absolute; left: -5px; top: -5px; width: 18px; height: 18px; border-radius: 50%;
+  border: 1.5px solid #1a1205; background: #ffc83d; pointer-events: none; z-index: 3;
+  box-shadow: 0 2px 6px rgba(0,0,0,.45); }
+.tc-grip::after { content: ''; position: absolute; inset: 4px; border-radius: 2px;
+  background: linear-gradient(#1a1205, #1a1205) center/8px 1.5px no-repeat,
+    linear-gradient(#1a1205, #1a1205) center/1.5px 8px no-repeat; }
+#touchControls.editing .tc-grip { display: block; }
+#touchControls.editing .tc-btn, #touchControls.editing .tc-left-fire, #touchControls.editing .tc-stick {
+  touch-action: none; user-select: none; -webkit-user-select: none; pointer-events: auto;
+}
+#touchControls.editing .tc-btn .tc-label, #touchControls.editing .tc-btn .tc-ico { pointer-events: none; }
 .tc-resize {
   display: none;
   position: absolute;
@@ -435,9 +460,11 @@ html.touch-mode #hud #fps {
 #touchControls.editing .tc-resize { display: block; }
 #touchControls.editing .tc-stick .tc-resize { right: 0; bottom: 0; width: 25px; height: 25px; }
 
+/* Edit bar: the container and its background ignore pointer events so they can never block a control
+   underneath; only the actual buttons and sliders capture input. */
 .tc-editbar {
   position: absolute;
-  top: calc(env(safe-area-inset-top, 0px) + 10px);
+  top: calc(env(safe-area-inset-top, 0px) + 6px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 6;
@@ -445,32 +472,64 @@ html.touch-mode #hud #fps {
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 6px 8px;
-  max-width: calc(100vw - 16px);
-  padding: 8px 10px 8px 14px;
-  border-radius: 20px;
+  gap: 4px 8px;
+  width: max-content;
+  max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 12px);
+  padding: 6px 10px;
+  pointer-events: none;
+  touch-action: none;
+  font-family: var(--font);
+}
+.tc-editbar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 18px;
   border: 1px solid rgba(196, 181, 253, 0.45);
-  background: rgba(16, 10, 32, 0.93);
+  background: rgba(14, 9, 28, 0.9);
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  pointer-events: auto;
+  pointer-events: none;
 }
 .tc-editbar[hidden] { display: none; }
-.tc-editinfo { display: flex; flex-direction: column; gap: 2px; line-height: 1.1; margin-right: 4px; }
-.tc-editinfo b { font: 700 12px var(--font); letter-spacing: 0.16em; color: #f5f3ff; }
-.tc-editinfo span { font: 600 10px var(--font); letter-spacing: 0.04em; color: var(--tc-purple3); }
+.tc-editbar > * { pointer-events: auto; }
+.tc-editinfo { display: flex; flex-direction: column; gap: 2px; line-height: 1.1; margin-right: 2px; pointer-events: none !important; }
+.tc-editinfo b { font: 700 11px var(--font); letter-spacing: 0.14em; color: #f5f3ff; }
+.tc-editinfo span { font: 600 9px var(--font); letter-spacing: 0.04em; color: var(--tc-purple3); white-space: nowrap; }
+.tc-editctl { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 10px;
+  border: 1px solid rgba(196, 181, 253, 0.22); background: rgba(255,255,255,.04); pointer-events: auto; }
+.tc-editctl span { font: 700 9px var(--font); letter-spacing: 0.1em; text-transform: uppercase; color: var(--tc-purple3); }
+.tc-editctl b { min-width: 34px; text-align: right; font: 700 10px var(--font2); color: #fff; }
+.tc-editctl input[type="range"] {
+  pointer-events: auto; width: 76px; height: 28px; margin: 0; accent-color: #ffc83d; touch-action: none;
+  -webkit-appearance: none; appearance: none; background: transparent; cursor: pointer;
+}
+.tc-editctl input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: rgba(255,255,255,.22); }
+.tc-editctl input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 18px; height: 18px; margin-top: -7px;
+  border-radius: 50%; background: #ffc83d; border: 2px solid #1a1205; box-shadow: 0 1px 5px rgba(0,0,0,.5); }
+.tc-editctl input[type="range"]:disabled { opacity: .35; pointer-events: none; }
+.tc-drag-indicator {
+  pointer-events: none !important;
+  padding: 5px 9px; border-radius: 999px; white-space: nowrap;
+  border: 1px solid rgba(255, 200, 61, 0.65); background: rgba(255, 200, 61, 0.14);
+  color: #ffe39a; font: 700 10px/1 var(--font2); letter-spacing: 0.06em;
+}
+.tc-drag-indicator[hidden] { display: none; }
+.tc-editbtns { display: inline-flex; align-items: center; gap: 5px; pointer-events: auto; }
 .tc-editbtn {
   pointer-events: auto;
-  min-height: 40px;
-  padding: 8px 16px;
+  min-height: 36px;
+  padding: 7px 11px;
   border-radius: 999px;
   border: 1px solid rgba(196, 181, 253, 0.45);
   background: rgba(139, 92, 246, 0.2);
   color: #ede9fe;
-  font: 700 12px var(--font);
-  letter-spacing: 0.1em;
+  font: 700 10px var(--font);
+  letter-spacing: 0.08em;
   text-transform: uppercase;
+  white-space: nowrap;
   cursor: pointer;
   -webkit-appearance: none;
   appearance: none;
@@ -478,14 +537,20 @@ html.touch-mode #hud #fps {
 }
 .tc-editbtn:active { transform: scale(0.97); }
 .tc-editbtn.primary {
-  background: linear-gradient(180deg, #c084fc, #7c3aed);
-  border-color: #e9d5ff;
-  color: #fff;
-  box-shadow: 0 2px 12px rgba(139, 92, 246, 0.5);
+  background: linear-gradient(180deg, #ffd45c, #ffb300);
+  border-color: #ffe39a;
+  color: #1a1205;
+  box-shadow: 0 2px 12px rgba(255, 200, 61, 0.4);
 }
 
 /* Compact landscape phones. */
 @media (orientation: landscape) and (max-height: 460px) {
+  .tc-editinfo span { display: none; }
+  .tc-editbar { top: calc(env(safe-area-inset-top, 0px) + 4px); padding: 4px 8px; gap: 3px 6px; }
+  .tc-editbar::before { border-radius: 14px; }
+  .tc-editbtn { min-height: 32px; padding: 5px 9px; font-size: 9px; }
+  .tc-editctl input[type="range"] { width: 60px; height: 26px; }
+  .tc-editctl { padding: 1px 5px; }
   .tc-topbar { top: calc(env(safe-area-inset-top, 0px) + 4px); gap: 4px; }
   .tc-topbtn { padding: 4px 10px; }
   .tc-move { height: min(80vh, 320px); }
@@ -510,8 +575,10 @@ html.touch-mode #hud #fps {
   .tc-vital-ammo b { font-size: 20px; }
   .tc-hpbar { width: 38px; }
   .tc-editinfo span { display: none; }
-  .tc-editbar { padding: 7px 8px; border-radius: 16px; }
-  .tc-editbtn { min-height: 38px; padding: 7px 12px; font-size: 11px; }
+  .tc-editbar { padding: 6px 8px; }
+  .tc-editbar::before { border-radius: 16px; }
+  .tc-editbtn { min-height: 36px; padding: 7px 9px; font-size: 9px; }
+  .tc-editctl input[type="range"] { width: 62px; }
 }
 @media (orientation: landscape) and (max-height: 240px) {
   .tc-topbtn { padding: 3px 6px; min-height: 44px; }

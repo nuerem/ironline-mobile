@@ -1,7 +1,7 @@
 import { tr } from './i18n.js';
 import { triggerHaptic } from '../core/Native.js';
 import {
-  TOUCH_BASE_SIZES, TOUCH_LAYOUT_IDS, TOUCH_LAYOUT_MAPS,
+  TOUCH_BASE_SIZES, TOUCH_LAYOUT_IDS, TOUCH_LAYOUT_MAPS, TOUCH_LAYOUT_BOUNDS,
   clampTouchLayoutPosition, cloneTouchLayout, resolveTouchLayout, touchLayoutScale,
 } from './touchLayout.js';
 
@@ -59,6 +59,7 @@ export class TouchControls {
     this._editSnapshot = null;
     this._editDrag = null;
     this._editSelected = null;
+    this._editOpacity = {};
     this._editWasPaused = false;
     this._editWasOpen = false;
     this._editWasMenuPaused = false;
@@ -83,6 +84,7 @@ export class TouchControls {
     this._lastFwdEndAt = -Infinity;
     this._gyroPrev = null;
     this._gyroEnabled = game.settings.touchGyro === true;
+    this._adsToggleMode = game.settings.toggleAds === true;
     this.aimOn = this.mapOn = this.scoreOn = false;
     this._wasActive = false;
     this._pressedButtons = new Set();
@@ -144,6 +146,14 @@ export class TouchControls {
     el.style.setProperty('--tc-x', item.x.toFixed(4));
     el.style.setProperty('--tc-y', item.y.toFixed(4));
     el.style.setProperty('--tc-s', item.s.toFixed(3));
+    const opacity = this._itemOpacity(id);
+    el.style.setProperty('--tc-item-opacity', opacity.toFixed(3));
+  }
+
+  _itemOpacity(id) {
+    const raw = this._editing ? this._editOpacity?.[id] : this.game.settings.touchItemOpacity?.[id];
+    const value = Number(raw);
+    return Number.isFinite(value) ? clamp(value, 0.25, 1) : 1;
   }
 
   _applyLayout(layout = resolveTouchLayout(this.game.settings)) {
@@ -205,9 +215,14 @@ export class TouchControls {
       </div>
       <div class="tc-editbar" hidden role="group" aria-label="${this._esc(tr('Edit layout'))}">
         <div class="tc-editinfo"><b>${tr('EDIT LAYOUT')}</b><span>${tr('Drag to move · corner handle to resize')}</span></div>
-        <button type="button" class="tc-editbtn" data-tc-edit="reset">${tr('Reset')}</button>
-        <button type="button" class="tc-editbtn" data-tc-edit="cancel">${tr('Cancel')}</button>
-        <button type="button" class="tc-editbtn primary" data-tc-edit="save">${tr('Save')}</button>
+        <label class="tc-editctl"><span>${tr('Scale')}</span><input type="range" data-tc-edit-scale min="0.65" max="1.5" step="0.05" value="1" disabled aria-label="${this._esc(tr('Selected button scale'))}"><b data-tc-edit-scale-val>100%</b></label>
+        <label class="tc-editctl"><span>${tr('Opacity')}</span><input type="range" data-tc-edit-opacity min="0.25" max="1" step="0.05" value="1" disabled aria-label="${this._esc(tr('Selected button opacity'))}"><b data-tc-edit-opacity-val>100%</b></label>
+        <span class="tc-drag-indicator" data-tc-drag-indicator hidden></span>
+        <div class="tc-editbtns">
+          <button type="button" class="tc-editbtn" data-tc-edit="reset">${tr('RESET DEFAULTS')}</button>
+          <button type="button" class="tc-editbtn" data-tc-edit="cancel">${tr('CANCEL')}</button>
+          <button type="button" class="tc-editbtn primary" data-tc-edit="save">${tr('SAVE')}</button>
+        </div>
       </div>`;
     document.body.appendChild(root);
     const q = (sel) => root.querySelector(sel);
@@ -217,6 +232,11 @@ export class TouchControls {
     this.knob = q('.tc-knob');
     this.cluster = q('.tc-cluster');
     this.editbar = q('.tc-editbar');
+    this.editScale = q('[data-tc-edit-scale]');
+    this.editScaleVal = q('[data-tc-edit-scale-val]');
+    this.editOpacity = q('[data-tc-edit-opacity]');
+    this.editOpacityVal = q('[data-tc-edit-opacity-val]');
+    this.dragIndicator = q('[data-tc-drag-indicator]');
     this.moveHint = q('[data-tc-move-mode]');
     this.moveStatus = q('.tc-move-status');
     this.vitals = q('.tc-vitals');
@@ -246,6 +266,14 @@ export class TouchControls {
     }
     this.stick.dataset.tcId = 'stick';
     this._items.set('stick', this.stick);
+    // Small selection grip shown only while the layout editor is open.
+    for (const el of this._items.values()) {
+      if (el.querySelector?.('.tc-grip')) continue;
+      const grip = document.createElement('i');
+      grip.className = 'tc-grip';
+      grip.setAttribute('aria-hidden', 'true');
+      el.appendChild(grip);
+    }
   }
 
   _esc(value) {
@@ -304,10 +332,80 @@ export class TouchControls {
     el.addEventListener('contextmenu', (e) => e.preventDefault(), { signal });
   }
 
+  _containerRect() {
+    const r = this.root?.getBoundingClientRect?.();
+    if (r && r.width > 8 && r.height > 8) return { left: r.left, top: r.top, width: r.width, height: r.height };
+    return {
+      left: 0, top: 0,
+      width: Math.max(1, Number(globalThis.innerWidth) || 1),
+      height: Math.max(1, Number(globalThis.innerHeight) || 1),
+    };
+  }
+
+  _clampEditPosition(id, x, y, el, rect) {
+    let [nx, ny] = clampTouchLayoutPosition(id, x, y);
+    const bounds = id === 'stick' ? TOUCH_LAYOUT_BOUNDS.stick : TOUCH_LAYOUT_BOUNDS.button;
+    // Keep the whole control inside the visible editor canvas, even after scaling/rotating or with safe-area insets.
+    const pad = 6;
+    const w = Number(el?.offsetWidth) || 0, h = Number(el?.offsetHeight) || 0;
+    const hw = w > 0 ? Math.min(0.45, (w / 2 + pad) / rect.width) : 0;
+    const hh = h > 0 ? Math.min(0.45, (h / 2 + pad) / rect.height) : 0;
+    const lx = Math.max(bounds.x[0], hw), hx = Math.min(bounds.x[1], 1 - hw);
+    const ly = Math.max(bounds.y[0], hh), hy = Math.min(bounds.y[1], 1 - hh);
+    nx = lx <= hx ? clamp(nx, lx, hx) : 0.5;
+    ny = ly <= hy ? clamp(ny, ly, hy) : clamp(ny, hh, 1 - hh);
+    return [nx, ny];
+  }
+
+  _editLabel(id, el) {
+    const text = el?.querySelector?.('.tc-label')?.textContent?.trim();
+    if (text) return text;
+    return el?.getAttribute?.('aria-label') || id;
+  }
+
+  _selectEditItem(el, id) {
+    if (this._editSelected && this._editSelected !== el) this._editSelected.classList?.remove('selected');
+    this._editSelected = el || null;
+    el?.classList?.add('selected');
+    const item = id && this._editSnapshot?.[id];
+    const opacity = id ? this._itemOpacity(id) : 1;
+    if (this.editScale) {
+      this.editScale.disabled = !item;
+      if (item) this.editScale.value = String(touchLayoutScale(item.s).toFixed(2));
+    }
+    if (this.editOpacity) {
+      this.editOpacity.disabled = !id;
+      if (id) this.editOpacity.value = String(clamp(opacity, 0.25, 1).toFixed(2));
+    }
+    this._syncEditReadouts(item?.s ?? 1, opacity);
+  }
+
+  _syncEditReadouts(scale, opacity) {
+    if (this.editScaleVal) this.editScaleVal.textContent = `${Math.round(scale * 100)}%`;
+    if (this.editOpacityVal) this.editOpacityVal.textContent = `${Math.round(opacity * 100)}%`;
+  }
+
+  _setDragIndicator(d, item) {
+    if (!this.dragIndicator) return;
+    if (!d || !item) { this.dragIndicator.hidden = true; return; }
+    const label = this._editLabel(d.id, d.el);
+    this.dragIndicator.hidden = false;
+    this.dragIndicator.textContent = d.resizing
+      ? `${tr('RESIZE')} · ${label} · ${Math.round(item.s * 100)}%`
+      : `${tr('DRAG')} · ${label} · ${Math.round(item.x * 100)}% / ${Math.round(item.y * 100)}%`;
+  }
+
+  _cancelEditDrag() {
+    const d = this._editDrag;
+    if (!d) return;
+    d.el?.classList?.remove?.('dragging');
+    try { d.el?.releasePointerCapture?.(d.pointerId); } catch { /* capture already lost */ }
+    this._editDrag = null;
+    this._setDragIndicator(null);
+  }
+
   _bindEdit(signal) {
     if (!this.root) return;
-    const vw = () => Math.max(1, Number(globalThis.innerWidth) || 1);
-    const vh = () => Math.max(1, Number(globalThis.innerHeight) || 1);
     this.root.addEventListener('pointerdown', (e) => {
       if (!this._editing || this._editDrag || (e.button != null && e.button !== 0)) return;
       const el = e.target?.closest?.('[data-tc-id]');
@@ -315,48 +413,96 @@ export class TouchControls {
       const id = el.dataset.tcId;
       const item = this._editSnapshot?.[id];
       if (!item) return;
-      if (this._editSelected && this._editSelected !== el) this._editSelected.classList?.remove('selected');
-      this._editSelected = el;
-      el.classList?.add('selected');
       const resizing = !!e.target.closest?.('[data-tc-resize]');
-      const cx = item.x * vw(), cy = item.y * vh();
+      const rect = this._containerRect();
+      const cx = rect.left + item.x * rect.width, cy = rect.top + item.y * rect.height;
       const dist = Math.hypot(e.clientX - cx, e.clientY - cy);
+      this._selectEditItem(el, id);
       this._editDrag = {
-        id, el, resizing, pointerId: e.pointerId,
-        px: e.clientX, py: e.clientY, x: item.x, y: item.y, s: item.s,
-        cx, cy, dist: Math.max(14, dist),
+        id, el, resizing, pointerId: e.pointerId, rect,
+        px: e.clientX, py: e.clientY,
+        x: item.x, y: item.y, s: item.s,
+        dist: Math.max(14, dist),
       };
+      el.classList?.add('dragging');
+      this._setDragIndicator(this._editDrag, item);
       e.preventDefault?.();
       e.stopPropagation?.();
-      try { el.setPointerCapture?.(e.pointerId); } catch { /* not capturable */ }
+      try { el.setPointerCapture?.(e.pointerId); } catch { /* window listeners still track the pointer */ }
     }, { passive: false, signal });
+
+    // Window-level tracking: works even when pointer capture is unavailable or dropped by the WebView.
     const move = (e) => {
       const d = this._editDrag;
       if (!d || e.pointerId !== d.pointerId || !this._editSnapshot) return;
+      if (!this._editing) { this._cancelEditDrag(); return; }
       e.preventDefault?.();
       e.stopPropagation?.();
       const item = this._editSnapshot[d.id];
       if (!item) return;
       if (d.resizing) {
-        const dist = Math.hypot(e.clientX - d.cx, e.clientY - d.cy);
-        item.s = touchLayoutScale(d.s * Math.max(0.2, dist / d.dist));
+        const rect = this._containerRect();
+        const cx = rect.left + item.x * rect.width, cy = rect.top + item.y * rect.height;
+        const dist = Math.hypot(e.clientX - cx, e.clientY - cy);
+        // Use the drag's starting container scale (handles browser zoom / CSS transforms consistently).
+        const distStart = Math.max(14, Math.hypot(d.px - (d.rect.left + d.x * d.rect.width), d.py - (d.rect.top + d.y * d.rect.height)));
+        item.s = touchLayoutScale(d.s * Math.max(0.2, dist / distStart));
+        if (this.editScale) this.editScale.value = String(touchLayoutScale(item.s).toFixed(2));
+        this._syncEditReadouts(item.s, this._itemOpacity(d.id));
       } else {
-        const [x, y] = clampTouchLayoutPosition(d.id, d.x + (e.clientX - d.px) / vw(), d.y + (e.clientY - d.py) / vh());
-        item.x = x;
-        item.y = y;
+        const [x, y] = this._clampEditPosition(
+          d.id, d.x + (e.clientX - d.px) / d.rect.width, d.y + (e.clientY - d.py) / d.rect.height, d.el, d.rect);
+        item.x = x; item.y = y;
       }
       this._styleItem(d.el, d.id, item);
       this._updateClearance(this._editSnapshot);
+      this._setDragIndicator(d, item);
     };
     const end = (e) => {
       const d = this._editDrag;
-      if (!d || (e?.pointerId != null && e.pointerId !== d.pointerId)) return;
+      if (!d) return;
+      if (e?.pointerId != null && e.pointerId !== d.pointerId) return;
+      if (e?.type === 'pointerup' || e?.type === 'pointercancel') {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+      }
+      d.el?.classList?.remove?.('dragging');
       this._editDrag = null;
+      this._setDragIndicator(null);
+      try { d.el?.releasePointerCapture?.(d.pointerId); } catch { /* capture already lost */ }
     };
-    this.root.addEventListener('pointermove', move, { passive: false, signal });
-    this.root.addEventListener('pointerup', end, { signal });
-    this.root.addEventListener('pointercancel', end, { signal });
+    window.addEventListener('pointermove', move, { passive: false, signal });
+    window.addEventListener('pointerup', end, { signal });
+    window.addEventListener('pointercancel', end, { signal });
+    window.addEventListener('lostpointercapture', end, { signal, capture: true });
+    window.addEventListener('blur', () => this._cancelEditDrag(), { signal });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this._cancelEditDrag(); }, { signal });
     this.root.addEventListener('lostpointercapture', end, { signal });
+
+    const onSlider = (input, fn) => {
+      if (!input) return;
+      input.addEventListener('input', () => {
+        if (!this._editing || !this._editSelected || !this._editSnapshot) return;
+        const id = this._editSelected.dataset.tcId;
+        const item = this._editSnapshot[id];
+        if (!item) return;
+        fn(id, item, input);
+      }, { signal });
+    };
+    onSlider(this.editScale, (id, item, input) => {
+      const v = touchLayoutScale(parseFloat(input.value));
+      item.s = v;
+      this._styleItem(this._editSelected, id, item);
+      this._updateClearance(this._editSnapshot);
+      this._syncEditReadouts(v, this._itemOpacity(id));
+    });
+    onSlider(this.editOpacity, (id, item, input) => {
+      const v = clamp(parseFloat(input.value), 0.25, 1);
+      this._editOpacity = { ...(this._editOpacity || {}), [id]: v };
+      this._styleItem(this._editSelected, id, item);
+      this._syncEditReadouts(item.s, v);
+    });
+
     this.editbar?.addEventListener('click', (e) => {
       const b = e.target?.closest?.('[data-tc-edit]');
       if (!b || !this._editing) return;
@@ -364,15 +510,22 @@ export class TouchControls {
       e.stopPropagation?.();
       const act = b.dataset.tcEdit;
       if (act === 'reset') {
+        this._cancelEditDrag();
         this._editSnapshot = cloneTouchLayout(TOUCH_LAYOUT_MAPS.default);
-        this._editDrag = null;
+        this._editOpacity = {};
         this._applyEditLayout();
+        // Keep the selected control active so the sliders can fine-tune it right away.
+        const sel = this._editSelected;
+        if (sel?.dataset?.tcId) this._selectEditItem(sel, sel.dataset.tcId);
       } else if (act === 'cancel') {
+        this._cancelEditDrag();
         this._finishEdit(false);
       } else if (act === 'save') {
+        this._cancelEditDrag();
         this._finishEdit(true);
       }
     }, { signal });
+    this.editbar?.addEventListener('pointerdown', (e) => { if (this._editing) e.stopPropagation?.(); }, { signal });
   }
 
   _applyEditLayout() {
@@ -389,7 +542,11 @@ export class TouchControls {
       return;
     }
     if (action === 'aim') {
-      this._toggleAim();
+      // Toggle ADS: tap on/tap off. Hold ADS: aim only while the button is held.
+      if (this._adsToggleMode) { this._toggleAim(); return; }
+      const token = `aim:${e.pointerId}`;
+      this._pointerTokens.set(el, token);
+      this._pressHold('aim', token);
       return;
     }
     if (action === 'map') {
@@ -416,7 +573,14 @@ export class TouchControls {
 
   _buttonUp(el, e) {
     const action = el.dataset.tc;
-    if (action === 'pause' || action === 'aim' || action === 'map' || action === 'scoreboard' ||
+    if (action === 'aim') {
+      if (this._adsToggleMode) return;
+      const token = this._pointerTokens.get(el) ?? `aim:${e?.pointerId}`;
+      this._pointerTokens.delete(el);
+      this._releaseHold('aim', token);
+      return;
+    }
+    if (action === 'pause' || action === 'map' || action === 'scoreboard' ||
         action === 'zoom' || action === 'leanLeft' || action === 'leanRight') return;
     const token = this._pointerTokens.get(el) ?? `${action}:${el.hasAttribute('data-tc-left') ? 'left' : 'right'}:${e?.pointerId}`;
     this._pointerTokens.delete(el);
@@ -745,9 +909,16 @@ export class TouchControls {
     this._editWasMenuPaused = !!g.menu?.paused;
     this._editWasStarted = !!g.started;
     this._editSnapshot = cloneTouchLayout(resolveTouchLayout(s));
+    this._editOpacity = { ...(s.touchItemOpacity || {}) };
     this._editing = true;
     this._editDrag = null;
     this._editSelected = null;
+    // Hard input isolation: release held gameplay actions and ignore gameplay presses until the editor closes.
+    this.input?.setEditMode?.(true);
+    if (this.editScale) { this.editScale.disabled = true; this.editScale.value = '1'; }
+    if (this.editOpacity) { this.editOpacity.disabled = true; this.editOpacity.value = '1'; }
+    this._syncEditReadouts(1, 1);
+    if (this.dragIndicator) this.dragIndicator.hidden = true;
     if (g.started) {
       g.paused = true;
       g.audio?.pausePendingActions?.();
@@ -769,12 +940,14 @@ export class TouchControls {
   _finishEdit(save) {
     if (!this._editing) return false;
     const g = this.game, s = g.settings;
+    this._cancelEditDrag();
     this._editing = false;
-    this._editDrag = null;
     this._editSelected?.classList?.remove('selected');
     this._editSelected = null;
+    this.root?.querySelectorAll?.('.dragging, .selected').forEach?.((el) => el.classList.remove('dragging', 'selected'));
     this.root?.classList?.remove('editing');
     if (this.editbar) this.editbar.hidden = true;
+    if (this.dragIndicator) this.dragIndicator.hidden = true;
     if (save && this._editSnapshot) {
       const custom = cloneTouchLayout(this._editSnapshot);
       const base = TOUCH_LAYOUT_MAPS.default;
@@ -789,6 +962,14 @@ export class TouchControls {
         s.touchLayout = 'custom';
         s.touchLayoutCustom = custom;
       }
+      // Per-button opacity overrides persist alongside the normalized layout coordinates.
+      const opacity = {};
+      for (const [id, raw] of Object.entries(this._editOpacity || {})) {
+        if (!TOUCH_LAYOUT_IDS.includes(id)) continue;
+        const v = clamp(Number(raw), 0.25, 1);
+        if (Number.isFinite(v) && Math.abs(v - 1) > 1e-4) opacity[id] = +v.toFixed(2);
+      }
+      s.touchItemOpacity = opacity;
       try { this.onSave?.(); } catch (error) { console.warn('Touch layout save failed', error); }
     }
     const wasOpen = this._editWasOpen, wasMenuPaused = this._editWasMenuPaused;
@@ -796,7 +977,10 @@ export class TouchControls {
     this._editWasOpen = this._editWasPaused = this._editWasMenuPaused = false;
     this._editWasStarted = false;
     this._editSnapshot = null;
+    this._editOpacity = null;
+    // Restore persisted layout/opacity (CANCEL discards unsaved moves) and release input isolation.
     this.applySettings();
+    this.input?.setEditMode?.(false);
     if (wasStarted && !wasOpen) g.paused = wasPaused;
     if (wasOpen && g.menu?.open) {
       g.menu.open(wasStarted ? true : wasMenuPaused, 'settings');
@@ -828,7 +1012,22 @@ export class TouchControls {
     this.root.style.setProperty('--tc-scale', scale.toFixed(3));
     this.root.style.setProperty('--tc-opacity', opacity.toFixed(3));
     this.root.classList.toggle('left-fire', s.touchLeftFire === true);
+    const leanOn = s.touchLeanButtons !== false;
+    this.root.classList.toggle('lean-off', !leanOn);
+    if (!leanOn) this._clearLean();
     this._gyroEnabled = s.touchGyro === true;
+    const toggleMode = s.toggleAds === true;
+    if (toggleMode !== this._adsToggleMode) {
+      this._adsToggleMode = toggleMode;
+      // Switching ADS mode live: drop any latched/holding aim so the new mode starts clean.
+      if (toggleMode) {
+        for (const token of [...(this._holders.get('aim') || [])]) this._releaseHold('aim', token);
+        if (this.aimOn) this._toggleAim(false);
+      } else {
+        for (const token of [...(this._holders.get('aim') || [])]) this._releaseHold('aim', token);
+        if (this.aimOn) this._toggleAim(false);
+      }
+    }
     this._layout = resolveTouchLayout(s);
     this._applyLayout(this._layout);
     this._updateClearance(this._layout);
@@ -1046,6 +1245,7 @@ export class TouchControls {
     this._editDrag = null;
     this._editSnapshot = null;
     this.resetTransient();
+    try { this.input?.setEditMode?.(false); } catch { /* ignore */ }
     try { this._abort.abort(); } catch { /* ignore */ }
     this.root?.remove?.();
     this.root = null;

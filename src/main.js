@@ -4,23 +4,31 @@ import '@fontsource/rajdhani/700.css';
 import '@fontsource/barlow-condensed/600.css';
 import './ui/hud.css';
 import './ui/touch.css';
+import './ui/codm.css';
+import './ui/loading.css';
 import { Game } from './game/Game.js';
 import { nativeBridge, initNative, isTouchDevice, touchControlsEnabled } from './core/Native.js';
 import { TouchControls } from './ui/TouchControls.js';
 import { BootCompileTimeout } from './render/BootCompile.js';
 import { FrameRecovery } from './render/FrameRecovery.js';
 import { Menu, loadSettings, saveSettings } from './ui/Menu.js';
+import { LoadingScreen, showMatchBriefing } from './ui/LoadingScreen.js';
 
 import { initLanguage, tr } from './ui/i18n.js';
 
-if (document.documentElement) initLanguage();
-const settings = loadSettings();
 const canvas = document.getElementById('game');
 const loading = document.getElementById('loading');
-const bar = loading.querySelector('.bar i');
-const msg = loading.querySelector('.msg');
-if (document.documentElement) loading.querySelector('.tag').textContent = tr('TACTICAL SHOOTER');
-msg.textContent = 'Loading';
+const loader = new LoadingScreen(loading, {
+  onSfx: (cue) => {
+    try {
+      game.audio?.init?.();
+      game.audio?.resume?.();
+      if (cue === 'boot') game.audio?.ui?.('hover');
+      else if (cue === 'deploy') game.audio?.ui?.('deploy');
+      else game.audio?.ui?.('click');
+    } catch { /* audio unavailable before a gesture */ }
+  },
+});
 const TIPS = [
   'Hold M to check the three lanes and upper floors on the depot map.',
   'In Depot Control, the clock stops while both teams are in the courtyard ring.',
@@ -28,11 +36,12 @@ const TIPS = [
   'Press Z to go prone. Press C to rise to a crouch.',
   'Move toward an open window and press Space to vault the sill.',
   'Double-tap Shift to tactical sprint, then press C to slide.',
-  'Press Space at a waist-high wall to vault without losing speed.',
   'Wood, plaster and thin metal can be shot through. Concrete cannot.',
   'Four kills without dying calls in a UAV.',
   'Tactical reloads keep a round chambered and are faster.',
   'Bots hear footsteps and gunfire. Walk with Alt or crouch to move quietly.',
+  'Chain kills with one magazine to climb Gold, Diamond and Mythic reactive stages.',
+  'Open the Match Room to switch between Casual and Ranked RP climbs.',
 ];
 const TOUCH_TIPS = [
   'Drag the floating stick to move; push past the ring or double-push forward to sprint.',
@@ -40,9 +49,12 @@ const TOUCH_TIPS = [
   'Tap ADS to aim. Hold Breath while scoped to steady the lens.',
   'Variable optics switch between 4× and 8× with the Zoom button.',
   'Rearrange button positions and size from Settings → Touch controls → Edit layout.',
+  'Toggle Lean buttons, Toggle ADS or Crouch mode live from Settings without restarting.',
+  'Equip Mythic finishes in the Armory — they evolve at 1, 3 and 5 kills in a match.',
 ];
-const tips = touchControlsEnabled(settings) ? TOUCH_TIPS : TIPS;
-loading.querySelector('.tip').textContent = 'TIP · ' + tips[(Math.random() * tips.length) | 0];
+if (document.documentElement) initLanguage();
+const settings = loadSettings();
+loader.setMeta({ tag: tr('TACTICAL FPS'), tips: touchControlsEnabled(settings) ? TOUCH_TIPS : TIPS });
 
 const game = new Game(canvas, settings);
 window.__game = game; // debugging / automated playtests
@@ -61,20 +73,30 @@ async function boot() {
     if (game.adaptive) game.adaptive.last = 0;
   };
   const recovery = game.recovery = new FrameRecovery(game, resetClock);
+  // The splash is skippable and short; never delay the game when its DOM is unavailable.
+  const fastUi = (typeof navigator !== 'undefined' && navigator.webdriver === true) || settings.reduceMotion === true;
+  if (loader.canAnimate) {
+    await loader.playSplash({ duration: 1500, fast: fastUi });
+    if (recovery.blocked) { loader.stopAnimations(); return; }
+  }
+  loader.startBoot({ reducedMotion: settings.reduceMotion === true });
+  game.showBriefing = (info) => (loader.canAnimate ? showMatchBriefing({
+    ...info,
+    reducedMotion: settings.reduceMotion === true,
+  }) : Promise.resolve());
   try {
-    const ready = await game.init((p, label) => {
-      bar.style.width = `${Math.round(p * 100)}%`;
-      if (label) msg.textContent = String(label).split('/').pop().replace(/\.(glb|gltf|jpg|hdr|ogg)$/, '');
-    });
-    if (ready === false || game.renderer?.renderer?.getContext?.()?.isContextLost?.()) return;
+    const ready = await game.init((p, label) => loader.setProgress(p, label));
+    if (ready === false || game.renderer?.renderer?.getContext?.()?.isContextLost?.()) { loader.stopAnimations(); return; }
   } catch (e) {
     console.error(e);
-    if (e instanceof BootCompileTimeout) return recovery.shaderTimeout();
-    msg.textContent = 'Failed to load: ' + e.message;
+    if (e instanceof BootCompileTimeout) { loader.stopAnimations(); return recovery.shaderTimeout(); }
+    loader.fail(e?.message || 'unknown error');
     return;
   }
-  if (recovery.blocked) return;
-  loading.remove();
+  if (recovery.blocked) { loader.stopAnimations(); return; }
+  loader.setProgress(1, 'Ready');
+  if (loader.canAnimate) await loader.finish({ fast: fastUi && navigator.webdriver === true });
+  else loader.remove();
   let menu = null;
 
   // Pause audio on background; the fallback keeps lightweight test audio stubs working.
@@ -281,6 +303,8 @@ async function boot() {
   addEventListener('touchstart', unlockAudio, { passive: true, capture: true });
   addEventListener('pointerdown', unlockAudio, { passive: true, capture: true });
   addEventListener('mousedown', unlockAudio, { passive: true, capture: true });
+  addEventListener('click', unlockAudio, { passive: true, capture: true });
+  addEventListener('keydown', unlockAudio, { capture: true });
   schedule();
 }
 boot();
