@@ -5,7 +5,7 @@ import '@fontsource/barlow-condensed/600.css';
 import './ui/hud.css';
 import './ui/touch.css';
 import { Game } from './game/Game.js';
-import { nativeBridge, initNative, touchControlsEnabled } from './core/Native.js';
+import { nativeBridge, initNative, isTouchDevice } from './core/Native.js';
 import { TouchControls } from './ui/TouchControls.js';
 import { BootCompileTimeout } from './render/BootCompile.js';
 import { FrameRecovery } from './render/FrameRecovery.js';
@@ -100,16 +100,22 @@ async function boot() {
   loading.remove();
   let menu = null;
 
+  // Pause audio on background; the fallback keeps lightweight test audio stubs working.
+  function suspendAudio() {
+    if (game.audio?.suspend) game.audio.suspend();
+    else game.audio?.pausePendingActions?.();
+  }
+
   // Shared pause path for pointer-lock loss, touch top bar, backgrounding and native app pause.
   function pauseGame({ lock = false, background = false } = {}) {
     if (recovery.blocked) return false;
     if (!game.started || game.paused) {
-      if (background) game.audio?.suspend?.();
+      if (background) suspendAudio();
       else game.audio?.pausePendingActions?.();
       return false;
     }
     game.paused = true;
-    if (background) game.audio?.suspend?.();
+    if (background) suspendAudio();
     else game.audio?.pausePendingActions?.();
     timing?.reset?.();
     game.touch?.resetTransient?.();
@@ -223,8 +229,17 @@ async function boot() {
     timing?.watchFirstFrame?.();
   }
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) pauseGame({ background: true });
-    else game.audio?.resume?.();
+    if (document.hidden) {
+      // Mobile/native shell backgrounds auto-pause and show the menu. Desktop tabs keep
+      // the existing behavior (input clears and cues pause, lock/match state survives).
+      if (game.input?.touchMode || game.touch || nativeBridge.native || isTouchDevice()) {
+        pauseGame({ background: true });
+      } else {
+        suspendAudio();
+      }
+    } else {
+      game.audio?.resume?.();
+    }
     wake();
   });
   document.addEventListener('resume', wake);
@@ -281,7 +296,7 @@ async function boot() {
   // Unlock/resume Web Audio on the first trusted touch or pointer gesture. Capture phase
   // so overlay buttons that stop propagation still wake the audio context.
   const unlockAudio = (event) => {
-    if (event?.isTrusted === false || document.hidden || recovery.blocked) return;
+    if (event?.isTrusted === false || event?.repeat || document.hidden || recovery.blocked || game.audio?.running) return;
     try { game.audio?.init?.(); game.audio?.resume?.(); } catch { /* audio unavailable */ }
   };
   addEventListener('touchstart', unlockAudio, { passive: true, capture: true });
