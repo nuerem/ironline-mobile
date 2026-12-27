@@ -77,10 +77,10 @@ try {
       hud.scoreboard(false);
       const fps = rect('#fps');
       if (!fps.width || fps.left < 0 || fps.right > innerWidth || fps.bottom > innerHeight || clash('#ammo .equip')) errors.push('FPS and inventory');
-      hud.el.scope.classList.add('on');
+      hud.el.scope.classList.add('ready', 'on');
       hud.el.scope.style.opacity = 1;
       if (rect('#fps').width < 56 || !rect('#scope .readout').width || clash('#scope .readout')) errors.push('FPS and zoom label');
-      hud.el.scope.classList.remove('on');
+      hud.el.scope.classList.remove('ready', 'on');
       const checkBoard = (teams, count, start = 0) => {
         game.mode.teams = teams; game.mode.name = teams ? 'TEAM DEATHMATCH' : 'FREE FOR ALL';
         game.actors = players.slice(0, count);
@@ -110,7 +110,7 @@ try {
       return errors;
     };
   }, { code: files.find(f => f.type === 'chunk').code, names });
-  const sizes = [[1088, 612], [854, 480], [720, 405], [640, 360], [568, 320], [480, 320], [421, 320], [390, 844], [320, 568], [320, 180]];
+  const sizes = [[1088, 612], [854, 480], [844, 390], [915, 412], [720, 405], [640, 360], [568, 320], [480, 320], [421, 320], [390, 844], [320, 568], [320, 180]];
   const failures = {};
   for (const [width, height] of sizes) {
     await page.setViewportSize({ width, height });

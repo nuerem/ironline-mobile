@@ -69,9 +69,17 @@ assert(listener.attention.until > g.time && !listener.attention.source, 'expecte
 
 reset();
 p.team = listener.team;
+g.mode.friendlyFire = false;
 g.explode(new Vector3(3, 1.1, 0), p);
 assert.equal(listener.health, listener.maxHealth);
 assert(!listener.damageLog.size && !listener.attention.source && !listener.memory.size);
+
+reset();
+p.team = listener.team;
+g.mode.friendlyFire = true;
+g.explode(new Vector3(6, 1.1, 0), p);
+assert(listener.health < listener.maxHealth, 'friendly fire must allow grenade damage');
+assert(listener.damageLog.get(p) > 0);
 
 reset();
 g.explode(new Vector3(3, 1.1, 0), p);

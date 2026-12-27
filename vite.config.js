@@ -22,7 +22,9 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(appVersion),
     __APP_BUILD__: JSON.stringify(appBuild),
   },
-  server: { port: 5173, hmr: process.env.NO_HMR ? false : true, watch: process.env.NO_HMR ? { ignored: ['**/*'] } : undefined },
+  // Arena previews are proxied through a sandbox-specific hostname. Allow that
+  // host (and local development aliases) instead of rejecting the preview with 403.
+  server: { port: 5173, allowedHosts: true, hmr: process.env.NO_HMR ? false : true, watch: process.env.NO_HMR ? { ignored: ['**/*'] } : undefined },
   build: {
     target: 'es2022', chunkSizeWarningLimit: 4000, assetsInlineLimit: 0,
     rollupOptions: {

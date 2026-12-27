@@ -3,6 +3,7 @@ import { WEAPONS } from '../game/weapons/WeaponDefs.js';
 import { operatorById, operatorForBot } from '../game/operators/OperatorDefs.js';
 import { skinById, reactiveStage } from '../game/weapons/SkinDefs.js';
 import { makeSkinMaterial, updateSkinUniforms } from '../game/weapons/SkinMaterial.js';
+import { disposeCharacterModel } from '../game/bots/CharacterResources.js';
 
 /**
  * Call of Forces v2 3D stage: live rotating operator + skinned weapon showcase rendered on its
@@ -199,15 +200,21 @@ export class LobbyStage {
     for (const m of this._stageMats) { try { m.dispose?.(); } catch { /* ignore */ } }
     this._stageMats.length = 0;
     try { this.renderer?.dispose?.(); } catch { /* ignore */ }
+    // WebGLRenderer.dispose() releases its programs but does not explicitly lose the context;
+    // repeatedly constructing stage previews must not exhaust the browser's WebGL context budget.
+    try { this.renderer?.forceContextLoss?.(); } catch { /* context may already be gone */ }
     try { this.canvas?.remove?.(); } catch { /* ignore */ }
     this.renderer = null; this.scene = null; this.camera = null; this.canvas = null; this.host = null;
   }
 
   _clear() {
     for (const c of this._characters) {
-      try { c.root?.removeFromParent?.(); } catch { /* ignore */ }
+      try { disposeCharacterModel(c); } catch { /* keep rebuilding the page if one cleanup fails */ }
     }
     this._characters.length = 0;
+    for (const mixer of this._mixers) {
+      try { mixer?.stopAllAction?.(); } catch { /* ignore */ }
+    }
     this._mixers.length = 0;
     if (this.slots) while (this.slots.children.length) this.slots.remove(this.slots.children[0]);
     for (const m of this._ownedMats) { try { m.dispose?.(); } catch { /* ignore */ } }

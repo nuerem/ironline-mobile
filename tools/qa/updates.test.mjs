@@ -55,6 +55,7 @@ test('release build numbers and tags parse from the Android release convention',
     assert.ok(Number.isNaN(parseBuildNumber(invalid)), String(invalid));
   }
   assert.equal(releaseBuildNumber({ tag_name: 'nightly', body: 'Notes\nVersionCode: 12' }), 12);
+  assert.equal(releaseBuildNumber({ tag_name: 'v2.0.0', body: '## Call of Forces 2.0.0\n\nAndroid build 42 · commit abc123' }), 42);
   assert.equal(releaseBuildNumber({ tag_name: 'v1.0.5', body: 'Build: 99' }), 5);
   assert.ok(Number.isNaN(releaseBuildNumber({ tag_name: 'nightly', body: 'No marker' })));
 });
@@ -67,6 +68,13 @@ test('GitHub release payloads select the signed APK and stay on trusted URLs', (
   assert.equal(release.title, 'Call of Forces 1.0.42');
   assert.equal(release.apkUrl, APK_URL);
   assert.equal(release.apkName, 'CallOfForces-Mobile.apk');
+  const workflowRelease = parseRelease({
+    ...API_RELEASE,
+    tag_name: 'v2.0.0',
+    body: '## Call of Forces 2.0.0\n\nAndroid build 42 · commit abc123',
+  });
+  assert.equal(workflowRelease.build, 42);
+  assert.equal(updateAvailable(41, workflowRelease), workflowRelease);
   assert.equal(release.releaseUrl, RELEASE_URL);
   assert.equal(release.notes, 'Signed release APK.\nBuild: 42');
 

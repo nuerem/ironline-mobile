@@ -214,7 +214,7 @@ export class LoadingScreen {
     this._shown = shown;
     const pct = Math.round(shown);
     if (this.el.fill?.style) this.el.fill.style.transform = `scaleX(${(shown / 100).toFixed(4)})`;
-    if (this.el.spark?.style) this.el.spark.style.left = `${Math.min(100, Math.max(0, shown)).toFixed(2)}%`;
+    if (this.el.spark?.style) this.el.spark.style.transform = `translate3d(${Math.min(100, Math.max(0, shown)).toFixed(2)}%, 0, 0)`;
     this.setText('pct', `${pct}%`);
     if (pct >= 100) this.root?.classList?.add?.('ls-full');
     if (label) {
