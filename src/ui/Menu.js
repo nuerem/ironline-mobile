@@ -118,8 +118,9 @@ const cleanAttachments = (raw) => {
   }
   return out;
 };
+const DEFAULT_SKINS = { m4: 'factory', p226: 'factory' };
 const cleanSkins = (raw) => {
-  const out = {};
+  const out = { ...DEFAULT_SKINS };
   if (!isPlainObject(raw)) return out;
   for (const id of Object.keys(raw)) {
     if (!Object.hasOwn(WEAPONS, id)) continue;
@@ -233,7 +234,7 @@ export const DEFAULT_SETTINGS = {
   loadout: { primary: 'm4', secondary: 'p226', attachments: {} },
   activeSlot: 0,
   loadoutSlots: Array.from({ length: 5 }, (_, i) => ({ name: SLOT_NAMES[i], primary: 'm4', secondary: 'p226', attachments: {}, skin: 'factory' })),
-  skins: { m4: 'factory', p226: 'factory' },
+  skins: { ...DEFAULT_SKINS },
   profile: { ...DEFAULT_PROFILE },
   career: { xp: 0, matches: 0, wins: 0, kills: 0, deaths: 0, headshots: 0, shots: 0, hits: 0, bestStreak: 0, rp: 0, peakRank: 'Rookie' },
 };

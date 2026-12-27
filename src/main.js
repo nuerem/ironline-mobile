@@ -53,7 +53,7 @@ const TOUCH_TIPS = [
   'Equip Mythic finishes in the Armory — they evolve at 1, 3 and 5 kills in a match.',
 ];
 if (document.documentElement) initLanguage();
-const settings = loadSettings();
+const settings = loadSettings() || {};
 loader.setMeta({ tag: tr('TACTICAL FPS'), tips: touchControlsEnabled(settings) ? TOUCH_TIPS : TIPS });
 
 const game = new Game(canvas, settings);
