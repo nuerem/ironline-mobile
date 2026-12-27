@@ -6,7 +6,7 @@ import { Weather } from './ambience/Weather.js';
 import { Flyover } from './ambience/Flyover.js';
 
 /**
- * "Ironline at the edge of a live war zone" — the living, cinematic spectacle layer:
+ * "Call of Forces at the edge of a live war zone" — the living, cinematic spectacle layer:
  *  - DistantBattle: artillery flashes lighting the cloud base, delayed booms, AA tracer streams,
  *    parachute flares with smoke trails, burning-city glow, billowing smoke columns on the skyline.
  *  - Fires: burning car wreck, burn barrel and debris fire inside the map (flames, plumes, embers, light).

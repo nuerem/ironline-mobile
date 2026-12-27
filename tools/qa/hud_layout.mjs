@@ -60,7 +60,7 @@ try {
     // Include the extra status icon beside every bot name and two-digit K/D on both teams.
     const players = Array.from({ length: 16 }, (_, i) => ({ alive: !i, isPlayer: !i, ping: 42,
       stats: { kills: i % 4 ? 4 : 14, deaths: i % 4 ? 12 : 1, assists: 13, score: 9900 - i * 5 } }));
-    const game = { mode: { score: [38, 33] }, player: players[0], level: { bounds: 58, name: 'Ironline Depot', minimapShapes: [] },
+    const game = { mode: { score: [38, 33] }, player: players[0], level: { bounds: 58, name: 'Call of Forces Depot', minimapShapes: [] },
       matchStats: { shots: 78, hits: 30, damage: 1345, bestStreak: 14, headshots: 34 },
       settings: { fpsCounter: true }, renderer: { lastFrameCalls: 1067 } };
     const hud = new HUD(game);

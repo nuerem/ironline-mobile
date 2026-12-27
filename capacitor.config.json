@@ -1,6 +1,6 @@
 {
-  "appId": "com.ironline.mobile",
-  "appName": "IRONLINE Mobile",
+  "appId": "com.callofforces.mobile",
+  "appName": "Call of Forces",
   "webDir": "dist",
   "server": {
     "androidScheme": "https"

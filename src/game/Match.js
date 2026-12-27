@@ -1,4 +1,4 @@
-import { zh, tr } from '../ui/i18n.js';
+import { tr } from '../ui/i18n.js';
 import * as THREE from 'three';
 import { WEAPONS } from './weapons/WeaponDefs.js';
 import { PracticeGallery, practiceSpawn } from './PracticeGallery.js';
@@ -104,15 +104,15 @@ export class Match {
       else {
         const touch = g.input?.touchMode === true;
         g.hud.banner(def.name, touch
-          ? (zh ? '移动靶双倍得分 · 顶部栏查看统计 · 点击重置靶场' : 'MOVING TARGETS 2× · TOP BAR SCOREBOARD · TAP RANGE RESET')
-          : (zh ? `移动靶双倍得分 · Tab 查看统计 · ${mode.range.resetKey} 重置` : `MOVING TARGETS 2×  ·  TAB STATS  ·  ${mode.range.resetKey} RESET`), 3.5);
+          ? 'MOVING TARGETS 2× · TOP BAR SCOREBOARD · TAP RANGE RESET'
+          : `MOVING TARGETS 2×  ·  TAB STATS  ·  ${mode.range.resetKey} RESET`, 3.5);
       }
       return;
     }
     const perTeam = g.bots.filter((b) => b.team === 1).length;
-    let rules = zh ? `各自为战 · 率先击败 ${def.scoreLimit} 人获胜` : `FIRST TO ${def.scoreLimit} KILLS · EVERY OPERATOR FOR THEMSELVES`;
-    if (mode.control) rules = zh ? `占领中庭累计 ${def.scoreLimit} 秒获胜` : `HOLD THE COURTYARD · FIRST TO ${def.scoreLimit} SECONDS`;
-    else if (def.teams) rules = zh ? `${perTeam} 对 ${perTeam} · 率先击败 ${def.scoreLimit} 人获胜` : `${perTeam}v${perTeam} · FIRST TO ${def.scoreLimit} KILLS`;
+    let rules = `FIRST TO ${def.scoreLimit} KILLS · EVERY OPERATOR FOR THEMSELVES`;
+    if (mode.control) rules = `HOLD THE COURTYARD · FIRST TO ${def.scoreLimit} SECONDS`;
+    else if (def.teams) rules = `${perTeam}v${perTeam} · FIRST TO ${def.scoreLimit} KILLS`;
     g.hud.banner(def.name, rules, 3.5);
   }
 
@@ -304,7 +304,7 @@ export class Match {
       // Score lines (CoD-style tally): base + bonuses.
       const lines = [['ENEMY KILLED', 100]];
       if (info.headshot) lines.push(['HEADSHOT', 25]);
-      if ((info.distance ?? 0) > 50) lines.push([`${tr('LONGSHOT')} ${Math.round(info.distance)}${zh ? ' 米' : 'M'}`, 25]);
+      if ((info.distance ?? 0) > 50) lines.push([`${tr('LONGSHOT')} ${Math.round(info.distance)}M`, 25]);
       if (info.type === 'melee') lines.push(['MELEE', 25]);
       if (victimStreak >= 3) lines.push(['BUZZKILL', 50]);
       if (isFirstBlood) lines.push(['FIRST BLOOD', 50]);
@@ -358,7 +358,7 @@ export class Match {
     const lim = mode.scoreLimit;
     if (mode.teams) {
       const mine = mode.score[g.player.team === 0 ? 0 : 1], theirs = mode.score[g.player.team === 0 ? 1 : 0];
-      if (!this._warned && Math.max(mine, theirs) === lim - 5) { this._warned = true; hud.banner(mine > theirs ? 'WINNING' : 'LOSING', zh ? `还差 ${lim - Math.max(mine, theirs)} 人` : `${lim - Math.max(mine, theirs)} KILLS REMAIN`, 2, mine > theirs ? 'ally' : 'enemy'); }
+      if (!this._warned && Math.max(mine, theirs) === lim - 5) { this._warned = true; hud.banner(mine > theirs ? 'WINNING' : 'LOSING', `${lim - Math.max(mine, theirs)} KILLS REMAIN`, 2, mine > theirs ? 'ally' : 'enemy'); }
     }
     if (mode.teams && (mode.score[0] >= lim || mode.score[1] >= lim)) this.end();
     if (!mode.teams && killer && killer.stats.kills >= lim) this.end();

@@ -1,4 +1,4 @@
-"""Rebuild the Ironline warehouse shutter. All geometry and maps are original.
+"""Rebuild the Call of Forces warehouse shutter. All geometry and maps are original.
 
 From the repo root, with Blender 4.3 and NumPy:
   blender -b --factory-startup --python-exit-code 1 -P tools/blender/build_bay_shutter.py

@@ -1,4 +1,4 @@
-import { tr, zh } from './i18n.js';
+import { tr } from './i18n.js';
 import { DEG } from '../core/MathUtil.js';
 import { overlayBlend, OVERLAY_START, scopeView, SCOPE_DIAMETER_VMIN } from '../render/Zoom.js';
 import { DepotMap } from './DepotMap.js';
@@ -478,7 +478,7 @@ export class HUD {
       const secs = (nowMs - this.fpsT0) / 1000;
       const fps = this.fpsFrames / secs, scale = g.renderer.internalSize?.scale ?? g.renderer.dynScale ?? 1; // internal / output (FSR + dynamic res)
       this.el.fps.textContent = g.settings.fpsCounter
-        ? `${Math.round(fps)} FPS · ${(1000 / fps).toFixed(1)} ms · ${Math.round(scale * 100)}% ${zh ? '分辨率' : 'res'} · ${g.renderer.lastFrameCalls} ${zh ? '次绘制' : 'draws'}` : '';
+        ? `${Math.round(fps)} FPS · ${(1000 / fps).toFixed(1)} ms · ${Math.round(scale * 100)}% res · ${g.renderer.lastFrameCalls} draws` : '';
       this.el.fps.style.color = fps < 30 ? 'rgba(255,110,110,0.85)' : fps < 50 ? 'rgba(255,210,120,0.8)' : '';
       this.fpsT0 = nowMs; this.fpsFrames = 0;
     }
@@ -709,7 +709,7 @@ export class HUD {
     this._set(this.el.timer, 'tm', 'text', range ? accuracy(g.matchStats) : `${Math.floor(tl / 60)}:${String(Math.floor(tl % 60)).padStart(2, '0')}`);
     this._set(this.el.timer, 'tc', 'color', !range && tl < 60 ? 'var(--enemy)' : '');
     const control = mode.control;
-    const goal = control ? `${tr(control.status).toUpperCase()} · ${mode.scoreLimit}${zh ? '秒' : 'S'}` : `${tr(mode.teams ? 'TDM' : 'FFA')} · ${mode.scoreLimit}`;
+    const goal = control ? `${tr(control.status).toUpperCase()} · ${mode.scoreLimit}S` : `${tr(mode.teams ? 'TDM' : 'FFA')} · ${mode.scoreLimit}`;
     this.root.classList.toggle('control', !!control);
     this._set(this.el.goal, 'gl', 'text', range ? '' : goal);
     this._set(this.el.goal, 'gc', 'color', control?.color ?? '');
@@ -745,10 +745,8 @@ export class HUD {
       const touch = this._touchMode();
       this._set(d.querySelector('.dtxt'), 'dt', 'html', elapsed < min ? tr('DEPLOYING…')
         : touch
-          ? (zh ? `<kbd class="touch-key">${esc(tr('Tap'))}</kbd> 立即重生 · ${remain} 秒后自动重生`
-            : `<kbd class="touch-key">${esc(tr('Tap'))}</kbd> TO DEPLOY · AUTO ${remain}s`)
-          : (zh ? `<kbd>SPACE</kbd> 立即重生 · ${remain} 秒后自动重生`
-            : `<kbd>SPACE</kbd> DEPLOY NOW · AUTO ${remain}s`));
+          ? `<kbd class="touch-key">${esc(tr('Tap'))}</kbd> TO DEPLOY · AUTO ${remain}s`
+          : `<kbd>SPACE</kbd> DEPLOY NOW · AUTO ${remain}s`);
     } else if (this.el.death.classList.contains('on')) {
       this.el.death.classList.remove('on');
       this.el.deathfx.classList.remove('on');
@@ -912,7 +910,7 @@ export class HUD {
     sb.classList.toggle('range', !!range);
     sb.querySelector('.mname').innerHTML = `${esc(tr(mode.name))}<span>${esc(tr(g.level.name || ''))}</span>`;
     if (range) {
-      sb.querySelector('.mtime').textContent = range.points.toLocaleString('en-US') + (zh ? ' 分' : ' PTS');
+      sb.querySelector('.mtime').textContent = range.points.toLocaleString('en-US') + ' PTS';
       // A shot in flight can still score. Only check for these when Tab is open.
       const inFlight = range.pending?.filter(shot => shot.pending && !shot.hit).length ?? 0;
       const stats = [

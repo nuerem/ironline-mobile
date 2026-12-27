@@ -35,9 +35,9 @@ manifest = manifest.replace(/<activity\b([^>]*)>/, (all, attrs) => {
 if (!patchedActivity) throw new Error('AndroidManifest.xml has no <activity> element');
 fs.writeFileSync(manifestPath, manifest);
 
-const javaPath = path.join(root, 'app/src/main/java/com/ironline/mobile/MainActivity.java');
+const javaPath = path.join(root, 'app/src/main/java/com/callofforces/mobile/MainActivity.java');
 fs.mkdirSync(path.dirname(javaPath), { recursive: true });
-fs.writeFileSync(javaPath, `package com.ironline.mobile;
+fs.writeFileSync(javaPath, `package com.callofforces.mobile;
 
 import android.graphics.Color;
 import android.os.Build;

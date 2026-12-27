@@ -198,7 +198,7 @@ function openings(upper) {
 }
 
 add(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1600" height="1160" viewBox="0 0 1600 1160" role="img" aria-labelledby="title desc">
-<title id="title">Ironline Depot walking routes</title>
+<title id="title">Call of Forces Depot walking routes</title>
 <desc id="desc">North is up. Three paths connect the west and east spawns via the warehouse, crane courtyard and office. Dotted crossovers join the lanes. Two ramps lead up to the bridge in the east yard. The office upper floor is drawn separately.</desc>
 <style>
 text {font-family: 'DejaVu Sans',Arial,sans-serif}
@@ -233,7 +233,7 @@ text {font-family: 'DejaVu Sans',Arial,sans-serif}
   </g>
 </defs>`);
 rect(0, 0, 1600, 1160, ink);
-text(70, 78, 'IRONLINE DEPOT', 48, paper, 800);
+text(70, 78, 'CALL OF FORCES DEPOT', 48, paper, 800);
 text(73, 110, 'ON-FOOT ROUTES   /   116 × 116 m', 17, dim, 600, 'start', 'class="section"');
 for (let i = 0; i < 3; i++) {
   rect(739 + 80 * i, 88, 80, 7, i === 1 ? '#4a6470' : paper);
@@ -358,34 +358,8 @@ text(72, 1120, `West crossover ${westLink} m     /     East crossover ${eastLink
 text(right, 1120, `Recast mesh  ${nav.inputHash()}`, 16, dim, 500, 'end', 'class="num"');
 add('</svg>');
 
-// Keep both sheets on exactly the same geometry and label anchors.
-const labels = {
-  'IRONLINE DEPOT': '铁路线仓库', 'ON-FOOT ROUTES   /   116 × 116 m': '步行路线   /   116 × 116 米',
-  N: '北', 'WEST SPAWN': '西侧出生点', 'EAST SPAWN': '东侧出生点', WAREHOUSE: '仓库',
-  'CRANE HALL': '起重机厂房', RUINS: '废墟', 'PUMP HOUSE': '泵房', 'WEST ALLEY': '西巷', 'EAST ALLEY': '东巷',
-  'WEST SIDING': '西侧支线', 'EAST SIDING': '东侧支线', COURTYARD: '中庭', OFFICE: '办公楼', CONTAINERS: '集装箱区',
-  'BRIDGE  +2.85 m': '天桥 +2.85 m', 'CATWALK  +4.0 m': '步道 +4.0 m', 'DOCK  +1.2 m': '货台 +1.2 m',
-  'TOWER  +4.2 m': '高塔 +4.2 m', 'DISTANCE BY ROUTE': '各路线距离', 'MAP KEY': '图例',
-  'Metres from each spawn ring to the centre dot': '从各出生点到中心点的距离（米）',
-  'Totals use unrounded distances.': '总距离按未取整的数据计算。',
-  West: '西侧', East: '东侧', Total: '合计', Courtyard: '中庭', Warehouse: '仓库', Office: '办公楼',
-  'Walkable area': '可通行区域', 'Raised platform': '高台', Crossover: '连接通道', 'Stairs / ramp': '楼梯或坡道',
-  Doorway: '门口', 'Vault window': '可翻越的窗户', 'Spawn point': '出生点', 'Route start': '路线起点',
-  'OFFICE UPPER FLOOR': '办公楼二层',
-};
-function chineseLabel(text) {
-  return labels[text] ?? text
-    .replace(' doors', ' 扇门').replace(' vault windows', ' 扇可翻越的窗户').replace(' window exits', ' 个窗口出口')
-    .replace(' stairs', ' 处楼梯').replace(/ ramps$/, ' 处坡道').replace('West crossover', '西侧连接通道')
-    .replace('East crossover', '东侧连接通道').replace('Yard bridge with ramps', '货场天桥和坡道');
-}
-const drawing = svg.join('\n') + '\n';
-const chinese = drawing
-  .replace('Ironline Depot walking routes', '铁路线仓库步行路线')
-  .replace(/<desc id="desc">.*?<\/desc>/, '<desc id="desc">上方为北。三条路线通过仓库、中庭和办公楼连接东西两侧出生点。虚线表示连接通道。东侧货场有两处坡道通往天桥。办公楼二层单独显示。</desc>')
-  .replace(/(<text [^>]*>)([^<]+)<\/text>/g, (_, tag, text) => tag + chineseLabel(text) + '</text>');
-for (const [suffix, content] of [['', drawing], ['.zh-CN', chinese]]) {
-  const file = new URL(`../../docs/depot-routes${suffix}.svg`, import.meta.url);
+for (const content of [svg.join('\n') + '\n']) {
+  const file = new URL('../../docs/depot-routes.svg', import.meta.url);
   if (process.argv.includes('--check')) {
     assert(await readFile(file, 'utf8') === content, 'Map is stale. Run node tools/qa/depot_map.mjs');
   } else {

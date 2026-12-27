@@ -1,4 +1,4 @@
-import { tr, zh } from '../ui/i18n.js';
+import { tr } from '../ui/i18n.js';
 import { QUALITY_PRESETS } from './Renderer.js';
 
 /**
@@ -121,7 +121,7 @@ export async function runBenchmark(g, opts = {}) {
   const steps = BENCH_STEPS.filter((st, i) => opts.steps ? opts.steps.includes(i)
     : !st.requiresPiP || s.scopeMode === 'pip');
   const ui = overlay();
-  ui.innerHTML = zh ? '<b>图形性能测试</b> · 准备中，按 Esc 取消。' : '<b>Graphics benchmark</b> — preparing… Press Esc to cancel.';
+  ui.innerHTML = '<b>Graphics benchmark</b> — preparing… Press Esc to cancel.';
   const wasStarted = g.started, wasPaused = g.paused;
   const savedPlayer = g.player ? { pos: g.player.position.clone(), yaw: g.player.yaw, pitch: g.player.pitch } : null;
   menu?.close?.();
@@ -271,9 +271,8 @@ export async function runBenchmark(g, opts = {}) {
     if (fixed) Object.assign(out.env, { framesPerView, warmupFramesPerView: warmup, fixedDt });
     for (let i = 0; i < steps.length; i++) {
       const st = steps[i];
-      const duration = zh ? (fixed ? `每个视角 ${framesPerView} 帧。` : `预计至少 ${Math.ceil(steps.length * (stepMs + settleMs) / 1000)} 秒，另需加载时间。`) : fixed ? `${framesPerView} frames per view.` : `Allow at least ${Math.ceil(steps.length * (stepMs + settleMs) / 1000)} s plus loading.`;
-      ui.innerHTML = zh ? `<b>图形性能测试</b> · 第 ${i + 1}/${steps.length} 步 · ${tr(st.name)}<br><span style="opacity:.6">${duration}请保持此标签页可见，按 Esc 取消。</span>` :
-        `<b>Graphics benchmark</b> — step ${i + 1}/${steps.length}: ${st.name}<br><span style="opacity:.6">${duration} Keep this tab visible. Press Esc to cancel.</span>`;
+      const duration = fixed ? `${framesPerView} frames per view.` : `Allow at least ${Math.ceil(steps.length * (stepMs + settleMs) / 1000)} s plus loading.`;
+      ui.innerHTML = `<b>Graphics benchmark</b> — step ${i + 1}/${steps.length}: ${st.name}<br><span style="opacity:.6">${duration} Keep this tab visible. Press Esc to cancel.</span>`;
       tourFrame = 0;
       R.bench = { ...st.o };
       R.applySettings();
@@ -364,17 +363,10 @@ function report(out) {
   const warnings = out.error ? [tr(out.error)] : [];
   const info = [];
   if (e.output) {
-    if (zh) {
-      info.push(`${e.gpu || '未知 GPU'} · 等级 ${e.tier ?? '未知'} · 像素比 ${e.dpr}`,
-        `${tr(e.quality)} · 超分辨率 ${tr(e.upscaling || 'off')} · ${e.internal} → ${e.output} · 自适应等级 ${e.adaptiveLevel}`,
-        `并行编译${e.parallelCompile ? '开启' : '关闭'} · GPU 计时${e.timerQuery ? '可用' : '不可用'}`);
-      if (e.framesPerView) info.push(`每个视角 · 预热 ${e.warmupFramesPerView} 帧 · 采样 ${e.framesPerView} 帧 · 模拟步长 ${round(e.fixedDt * 1000)} ms`);
-    } else {
-      info.push(`${e.gpu || 'Unknown GPU'} · Tier ${e.tier ?? 'unknown'} · DPR ${e.dpr}`,
-        `${e.quality} · Upscaling ${e.upscaling || 'off'} · ${e.internal} → ${e.output} · Adaptive level ${e.adaptiveLevel}`,
-        `Parallel compile ${e.parallelCompile ? 'on' : 'off'} · GPU timer ${e.timerQuery ? 'available' : 'unavailable'}`);
-      if (e.framesPerView) info.push(`Per view · ${e.warmupFramesPerView} warm-up frames · ${e.framesPerView} timed frames · ${round(e.fixedDt * 1000)} ms simulation step`);
-    }
+    info.push(`${e.gpu || 'Unknown GPU'} · Tier ${e.tier ?? 'unknown'} · DPR ${e.dpr}`,
+      `${e.quality} · Upscaling ${e.upscaling || 'off'} · ${e.internal} → ${e.output} · Adaptive level ${e.adaptiveLevel}`,
+      `Parallel compile ${e.parallelCompile ? 'on' : 'off'} · GPU timer ${e.timerQuery ? 'available' : 'unavailable'}`);
+    if (e.framesPerView) info.push(`Per view · ${e.warmupFramesPerView} warm-up frames · ${e.framesPerView} timed frames · ${round(e.fixedDt * 1000)} ms simulation step`);
     if (e.ua) info.push(e.ua);
   }
   const complete = r => r.frames > 0 && r.views.every(v => v.frames > 0);
@@ -392,9 +384,7 @@ function report(out) {
     const delta = i && complete(base) && complete(r) ? ` · Δ ${(r.ms - base.ms).toFixed(2)} ms` : '';
     const summary = [`${r.fps ?? '–'} fps`, `${r.medianMs} ms ${tr('median')}`, `${r.maxMs} ms ${tr('max')}`];
     if (r.p10Fps != null) summary.push(`${r.p10Fps} fps P10`);
-    if (zh) lines.push(`${r.frames} 帧 · 平均 ${r.ms} ms${delta} · ${r.p90} ms p90 · ${r.p95} ms p95 · ${r.p99} ms p99`,
-      `${r.over50} 帧超过 50 ms · ${r.over250} 帧超过 250 ms`);
-    else lines.push(`${r.frames} frames · ${r.ms} ms mean${delta} · ${r.p90} ms p90 · ${r.p95} ms p95 · ${r.p99} ms p99`,
+    lines.push(`${r.frames} frames · ${r.ms} ms mean${delta} · ${r.p90} ms p90 · ${r.p95} ms p95 · ${r.p99} ms p99`,
       `${r.over50} over 50 ms · ${r.over250} over 250 ms`);
     let gpu = tr('GPU timing unavailable');
     if (e.timerQuery) {
@@ -420,7 +410,7 @@ function report(out) {
 }
 
 function formatReport({ warnings, info, rows }) {
-  const lines = [tr('Ironline graphics benchmark'), ...warnings, ...info];
+  const lines = [tr('Call of Forces graphics benchmark'), ...warnings, ...info];
   for (const row of rows) {
     lines.push('', row.title, row.summary.join(' · '), ...row.notes, ...row.lines);
   }

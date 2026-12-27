@@ -1,12 +1,11 @@
 import './depot-map.css';
-import { tr, zh } from './i18n.js';
+import { tr } from './i18n.js';
 
 // The generated sheet has a 116 m square at (72, 142), 8 units per metre, and a
 // separate upper-floor detail. Crop the same cached asset for both panels.
 const sheet = new URL('../../docs/depot-routes.svg', import.meta.url).href;
-const chineseSheet = new URL('../../docs/depot-routes.zh-CN.svg', import.meta.url).href;
 const chart = (box) => `<svg class="dm-chart" viewBox="${box}" aria-hidden="true">
-  <image href="${zh ? chineseSheet : sheet}" width="1600" height="1160"/>
+  <image href="${sheet}" width="1600" height="1160"/>
 </svg>`;
 const arrow = `<svg class="dm-arrow" viewBox="-16 -16 32 32" aria-hidden="true">
   <circle r="12" fill="#0e1d26" stroke="#f4f8fa" stroke-width="1.5"/>
@@ -28,7 +27,7 @@ export class DepotMap {
   mount() {
     const root = this.root = document.createElement('section');
     root.id = 'depotMap';
-    root.setAttribute('aria-label', tr('Ironline Depot route map'));
+    root.setAttribute('aria-label', tr('Call of Forces Depot route map'));
     root.innerHTML = `
       <div class="dm-board">
         ${chart('72 142 928 928')}
@@ -36,7 +35,7 @@ export class DepotMap {
         <div class="dm-player">${arrow}</div>
       </div>
       <div class="dm-info">
-        <div class="dm-title"><strong>${tr('Ironline Depot')}</strong><span>${tr('↑ North up')}</span></div>
+        <div class="dm-title"><strong>${tr('Call of Forces Depot')}</strong><span>${tr('↑ North up')}</span></div>
         <div class="dm-position">${arrow}<span>${tr('You')}</span><b></b></div>
         <div class="dm-control"><i></i><span>${tr('Courtyard')}</span><b></b></div>
         <div class="dm-key">

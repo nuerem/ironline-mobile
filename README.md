@@ -1,4 +1,4 @@
-# IRONLINE — realistic browser FPS
+# Call of Forces — realistic browser FPS
 
 A tactical first-person shooter that runs in the browser: **three.js r186** rendering, **Rapier** physics,
 **Recast/Detour** navigation for bots, **pmndrs/postprocessing + N8AO** for the image pipeline and an
@@ -82,7 +82,7 @@ the western ruins and the south entrance. Four 800×450 Medium frames from Chrom
 
 ## Features
 
-- **[Ironline Depot](docs/depot-routes.svg)** has three main routes through the warehouse, the crane hall
+- **[Call of Forces Depot](docs/depot-routes.svg)** has three main routes through the warehouse, the crane hall
   and the two-storey office. Six entrances connect the two hall wings to the courtyard and side lanes.
   Cross between routes via the western ruins or the eastern yard. Take the ramps over
   the open container or pass underneath. Hold **M** for the route map, current heading and upper floors.
@@ -203,7 +203,7 @@ src/render/             Renderer (presets, post stack, dynamic res), Fsr (FSR 1 
                         tracers, decals, brass), ProcTex (procedural textures), Perf (window.__perf instrumentation),
                         Benchmark, Adaptive (adaptive quality), GpuTimer, UploadRing (opt-in Apple/Metal mitigation),
                         Pvs, ShadowCache, Lod, LightPool, Occlusion (bot occlusion culling)
-src/world/              Level (Ironline Depot), LevelEnv (HDRI, IBL, height fog, light shafts, dust),
+src/world/              Level (Call of Forces Depot), LevelEnv (HDRI, IBL, height fog, light shafts, dust),
                         Materials (PBR library + shared "unify" pass), Geo (world-UV boxes), Ambience +
                         ambience/ (DistantBattle, Fires, Weather, Flyover, AmbAudio, AmbParticles, flame, glsl)
 src/game/               Game (loop, firing, grenades), Player (movement controller), PlayerBody (full-body

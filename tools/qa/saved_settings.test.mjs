@@ -9,6 +9,10 @@ globalThis.window = {};
 const hooks = registerHooks({ load: (url, ctx, next) => url.endsWith('.css')
   ? { source: '', format: 'module', shortCircuit: true } : next(url, ctx) });
 const { DEFAULT_SETTINGS, Menu, loadSettings, saveSettings } = await import('../../src/ui/Menu.js');
+const {
+  TOUCH_LAYOUT_IDS, TOUCH_LAYOUT_MAPS, TOUCH_LAYOUT_PRESETS, TOUCH_LAYOUT_BOUNDS, TOUCH_SCALE_RANGE,
+  clampTouchLayoutPosition, cloneTouchLayout, resolveTouchLayout, sanitizeTouchLayoutCustom, touchLayoutScale,
+} = await import('../../src/ui/touchLayout.js');
 hooks.deregister();
 
 let stored;
@@ -115,4 +119,102 @@ test('invalid attachment maps recover without losing the selected loadout or exp
     saveSettings(s);
     assert.deepEqual(loadSettings().loadout.attachments, { p226: { optic: null } });
   }
+});
+
+test('touch layout presets and custom edits persist with clamping and defaults', () => {
+  assert.equal(DEFAULT_SETTINGS.touchLayout, 'default');
+  assert.equal(DEFAULT_SETTINGS.touchLayoutCustom, null);
+  assert.deepEqual(TOUCH_LAYOUT_PRESETS, ['default', 'compact', 'large']);
+  for (const preset of TOUCH_LAYOUT_PRESETS) {
+    saveSettings({ touchLayout: preset });
+    const s = loadSettings();
+    assert.equal(s.touchLayout, preset);
+    assert.equal(s.touchLayoutCustom, null);
+    assert.deepEqual(resolveTouchLayout(s), cloneTouchLayout(TOUCH_LAYOUT_MAPS[preset]));
+  }
+  for (const touchLayout of ['huge', '', 'constructor', '__proto__', 'toString', 7, null, ['compact'], {}, true]) {
+    saveSettings({ touchLayout });
+    const s = loadSettings();
+    assert.equal(s.touchLayout, 'default', `touchLayout ${JSON.stringify(touchLayout)}`);
+    assert.equal(s.touchLayoutCustom, null);
+    assert.deepEqual(resolveTouchLayout(s), cloneTouchLayout(TOUCH_LAYOUT_MAPS.default));
+  }
+  for (const invalid of [undefined, null, [], 'custom', 8, false]) {
+    saveSettings({ touchLayout: 'custom', touchLayoutCustom: invalid });
+    const s = loadSettings();
+    assert.equal(s.touchLayout, 'default', `touchLayoutCustom ${JSON.stringify(invalid)}`);
+    assert.equal(s.touchLayoutCustom, null);
+  }
+  // Custom layouts keep every control, clamp positions and sizes and fill in missing entries.
+  saveSettings({ touchLayout: 'custom', touchLayoutCustom: {
+    stick: { x: 0.01, y: 0.99, s: 9 }, fire: { x: 0.2, y: 0.3, s: 0.1 },
+    aim: { x: 'left', y: null, s: 'large' }, reload: { x: NaN, y: Infinity, s: -Infinity },
+    extra: { x: 0.5, y: 0.5, s: 1 },
+  } });
+  const s = loadSettings();
+  assert.equal(s.touchLayout, 'custom');
+  assert.deepEqual(Object.keys(s.touchLayoutCustom), TOUCH_LAYOUT_IDS);
+  assert.deepEqual(s.touchLayoutCustom.stick, { x: 0.12, y: 0.88, s: 1.5 });
+  assert.deepEqual(s.touchLayoutCustom.fire, { x: 0.2, y: 0.3, s: 0.65 });
+  assert.deepEqual(s.touchLayoutCustom.aim, TOUCH_LAYOUT_MAPS.default.aim);
+  assert.deepEqual(s.touchLayoutCustom.reload, TOUCH_LAYOUT_MAPS.default.reload);
+  assert.ok(!Object.hasOwn(s.touchLayoutCustom, 'extra'));
+  assert.equal(resolveTouchLayout(s).fire.x, 0.2);
+  // Edits round-trip through settings without leaking into defaults or frozen presets.
+  s.touchLayoutCustom.fire.x = 0.55;
+  saveSettings(s);
+  assert.equal(loadSettings().touchLayoutCustom.fire.x, 0.55);
+  assert.equal(TOUCH_LAYOUT_MAPS.default.fire.x, 0.87);
+  assert.equal(resolveTouchLayout(loadSettings()).fire.x, 0.55);
+  // A saved custom layout is kept while another preset is active and resolves to the preset.
+  saveSettings({ touchLayout: 'compact', touchLayoutCustom: s.touchLayoutCustom });
+  const compact = loadSettings();
+  assert.equal(compact.touchLayout, 'compact');
+  assert.equal(compact.touchLayoutCustom.fire.x, 0.55);
+  assert.equal(resolveTouchLayout(compact).fire.x, TOUCH_LAYOUT_MAPS.compact.fire.x);
+});
+
+test('touch layout helpers clamp drags, scale and resolve valid presets only', () => {
+  assert.deepEqual(TOUCH_LAYOUT_IDS, [
+    'stick', 'fireLeft', 'fire', 'aim', 'reload', 'jump', 'crouch', 'prone',
+    'leanLeft', 'leanRight', 'zoom', 'breath', 'slot1', 'slot2', 'inspect',
+    'laser', 'fireMode', 'melee', 'grenade',
+  ]);
+  assert.deepEqual(TOUCH_SCALE_RANGE, [0.65, 1.5]);
+  assert.deepEqual(TOUCH_LAYOUT_BOUNDS.stick, { x: [0.12, 0.82], y: [0.2, 0.88] });
+  assert.deepEqual(TOUCH_LAYOUT_BOUNDS.button, { x: [0.06, 0.94], y: [0.08, 0.92] });
+  for (const preset of TOUCH_LAYOUT_PRESETS) {
+    const layout = TOUCH_LAYOUT_MAPS[preset];
+    assert.deepEqual(Object.keys(layout), TOUCH_LAYOUT_IDS, preset);
+    for (const id of TOUCH_LAYOUT_IDS) {
+      const bounds = id === 'stick' ? TOUCH_LAYOUT_BOUNDS.stick : TOUCH_LAYOUT_BOUNDS.button;
+      const item = layout[id];
+      assert.ok(item.x >= bounds.x[0] && item.x <= bounds.x[1], `${preset}.${id}.x`);
+      assert.ok(item.y >= bounds.y[0] && item.y <= bounds.y[1], `${preset}.${id}.y`);
+      assert.ok(item.s >= TOUCH_SCALE_RANGE[0] && item.s <= TOUCH_SCALE_RANGE[1], `${preset}.${id}.s`);
+    }
+  }
+  assert.deepEqual(clampTouchLayoutPosition('stick', 0.01, 0.99), [0.12, 0.88]);
+  assert.deepEqual(clampTouchLayoutPosition('stick', 0.9, 0.1), [0.82, 0.2]);
+  assert.deepEqual(clampTouchLayoutPosition('fire', 0.01, 0.01), [0.06, 0.08]);
+  assert.deepEqual(clampTouchLayoutPosition('fire', 9, 9), [0.94, 0.92]);
+  assert.deepEqual(clampTouchLayoutPosition('fire', NaN, undefined), [0.5, 0.5]);
+  assert.equal(touchLayoutScale(0), 0.65);
+  assert.equal(touchLayoutScale(0.8), 0.8);
+  assert.equal(touchLayoutScale(9), 1.5);
+  assert.equal(touchLayoutScale(NaN), 1);
+  for (const invalid of [null, undefined, [], 'layout', 12, false, true]) {
+    assert.equal(sanitizeTouchLayoutCustom(invalid), null, String(invalid));
+  }
+  assert.deepEqual(sanitizeTouchLayoutCustom({}), cloneTouchLayout(TOUCH_LAYOUT_MAPS.default));
+  const custom = { fire: { x: 0.5, y: 0.5, s: 1.2 } };
+  const resolved = resolveTouchLayout({ touchLayout: 'custom', touchLayoutCustom: custom });
+  assert.deepEqual(resolved.fire, custom.fire);
+  assert.deepEqual(resolved.stick, TOUCH_LAYOUT_MAPS.default.stick);
+  resolved.fire.x = 0.9;
+  assert.equal(resolveTouchLayout({ touchLayout: 'custom', touchLayoutCustom: custom }).fire.x, 0.5);
+  assert.deepEqual(resolveTouchLayout({ touchLayout: 'unknown' }), cloneTouchLayout(TOUCH_LAYOUT_MAPS.default));
+  assert.deepEqual(resolveTouchLayout({ touchLayout: 'custom' }), cloneTouchLayout(TOUCH_LAYOUT_MAPS.default));
+  assert.deepEqual(resolveTouchLayout({ touchLayout: ['compact'] }), cloneTouchLayout(TOUCH_LAYOUT_MAPS.default));
+  assert.deepEqual(resolveTouchLayout(null), cloneTouchLayout(TOUCH_LAYOUT_MAPS.default));
 });

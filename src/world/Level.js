@@ -66,7 +66,7 @@ const PROPS = {
 };
 
 /**
- * "Ironline Depot" — an abandoned industrial compound (~116 x 116 m playable) at the edge of a war zone,
+ * "Call of Forces Depot" — an abandoned industrial compound (~116 x 116 m playable) at the edge of a war zone,
  * just after a storm, golden hour.
  * North: corrugated warehouse w/ catwalk + racks. South: two-storey brick office.
  * East: container yard. West: ruined houses + guard tower. Centre: transfer hall and open crane courtyard.
@@ -77,7 +77,7 @@ export class Level {
   constructor(game, materials) {
     this.game = game;
     this.mats = materials;
-    this.name = 'Ironline Depot';
+    this.name = 'Call of Forces Depot';
     this.group = new THREE.Group();
     this.batches = new Map(); // material -> { geos: [{g, cast}] }
     this.navGeos = [];
@@ -1190,7 +1190,7 @@ export class Level {
     });
     ctx.fillStyle = '#dad4b7'; ctx.fillRect(6, 454, 1012, 436);
     ctx.fillStyle = '#253b44'; ctx.font = 'bold 43px sans-serif';
-    ctx.fillText('IRONLINE    /    YARD PLAN', 40, 505);
+    ctx.fillText('CALL OF FORCES    /    YARD PLAN', 40, 505);
     for (let i = 0; i < 5; i++) {
       const y = 580 + 57 * i;
       ctx.fillStyle = i === 2 ? '#bb4b30' : '#496068';

@@ -1,4 +1,5 @@
-import { tr, zh, toggleLanguage } from './i18n.js';
+import { tr } from './i18n.js';
+import { TOUCH_LAYOUT_MAPS, cloneTouchLayout, resolveTouchLayout, sanitizeTouchLayoutCustom } from './touchLayout.js';
 import { WEAPONS, ATTACHMENTS, SLOTS, PRIMARY_LIST, SECONDARY_LIST, computeStats, bodyTTK } from '../game/weapons/WeaponDefs.js';
 import { DIFFICULTY } from '../game/bots/Bot.js';
 import { MEDALS, medalSvg } from './HUD.js';
@@ -21,6 +22,7 @@ export const DEFAULT_SETTINGS = {
   // Touch/mobile controls (auto-enabled on coarse pointers and native shells; 'touchControls' is null | true | false)
   // and rendering targets. All values are plain JSON so saves stay portable between desktop and phones.
   touchControls: null, touchButtonScale: 1, touchOpacity: 0.88, touchLeftFire: false,
+  touchLayout: 'default', touchLayoutCustom: null,
   touchAimAssist: 'low', touchGyro: false, haptics: true, targetFps: 60,
   loadout: { primary: 'm4', secondary: 'p226', attachments: {} },
   career: { xp: 0, matches: 0, wins: 0, kills: 0, deaths: 0 },
@@ -51,6 +53,11 @@ export function loadSettings() {
       if (![30, 60, 0].includes(merged.targetFps)) merged.targetFps = DEFAULT_SETTINGS.targetFps;
       if (merged.touchControls !== null && typeof merged.touchControls !== 'boolean') merged.touchControls = null;
       if (!['off', 'low', 'med'].includes(merged.touchAimAssist)) merged.touchAimAssist = DEFAULT_SETTINGS.touchAimAssist;
+      merged.touchLayoutCustom = sanitizeTouchLayoutCustom(merged.touchLayoutCustom);
+      // Only string preset names are valid; arrays or objects must not coerce to a preset key.
+      if (typeof merged.touchLayout !== 'string' || !Object.hasOwn(TOUCH_LAYOUT_MAPS, merged.touchLayout)) {
+        merged.touchLayout = merged.touchLayout === 'custom' && merged.touchLayoutCustom ? 'custom' : 'default';
+      }
       if (!['auto', 'lean', 'full'].includes(merged.renderBudget)) merged.renderBudget = 'auto';
       if (merged.scopeMode !== 'pip') merged.scopeMode = 'fov';
       if (merged.upscaling !== 'dynamic' && !PRESET_UPSCALING.includes(merged.upscaling)) {
@@ -87,6 +94,13 @@ const RANKS = ['RECRUIT', 'PRIVATE', 'SPECIALIST', 'CORPORAL', 'SERGEANT', 'STAF
 const rankName = (lvl) => RANKS[Math.min(RANKS.length - 1, Math.floor((lvl - 1) / 3))];
 const QUALITY_NAMES = ['Low', 'Medium', 'High', 'Ultra'];
 
+const MODE_META = {
+  tdm: { tag: '6v6', art: 'tdm' },
+  control: { tag: 'OBJECTIVE', art: 'control' },
+  ffa: { tag: 'FREE FOR ALL', art: 'ffa' },
+  range: { tag: 'SOLO', art: 'range' },
+};
+
 const NAV = [
   { act: 'tdm', label: 'Team Deathmatch', sub: 'Two squads · first to 50', play: true },
   { act: 'control', label: 'Depot Control', sub: 'Hold the courtyard · 45s to win', play: true },
@@ -106,10 +120,9 @@ function budgetNote(mode) {
 
 function sidebarHtml(touch = false) {
   return `
-        <div class="logo"><div class="mark"><i></i><i></i><i></i></div><div class="word">IRONLINE<small>${tr('TACTICAL SHOOTER')}</small></div></div>
+        <div class="logo"><div class="mark"><i></i><i></i><i></i></div><div class="word">CALL OF FORCES<small>${tr('TACTICAL FPS')}</small></div></div>
         <div class="menu-head">
           <div class="sub" id="menuSub" role="status"></div>
-          <button type="button" class="language" data-act="language" lang="${zh ? 'en' : 'zh-CN'}">${zh ? 'English' : '简体中文'}</button>
         </div>
         <nav>
           <button class="btn resume primary" data-act="resume" style="display:none"><span class="lbl">${tr('Resume')}</span><span class="desc">${tr('Back to the fight')}</span></button>
@@ -177,6 +190,7 @@ export class Menu {
       if (b && b !== this._hovered) { this._hovered = b; game.audio.ui('hover'); }
     });
     this.page = 'home';
+    this.lobbyMode = 'tdm';
     this.renderPage();
   }
 
@@ -314,19 +328,7 @@ export class Menu {
   action(act) {
     const g = this.game;
     if (NAV.some((entry) => entry.play && entry.act === act) || act === 'resume' || act === 'inspect') return this.play(act);
-    if (act === 'language') {
-      toggleLanguage();
-      this.el.querySelector('.side').innerHTML = sidebarHtml(!!g.input?.touchMode);
-      this.inspectButton = this.el.querySelector('[data-act=inspect]');
-      this._touchSide = !!g.input?.touchMode;
-      this.main.setAttribute('aria-label', tr('Menu details'));
-      g.hud?.refreshLanguage?.();
-      g.touch?.refreshLanguage?.();
-      if (this.page === 'end') this.renderEnd();
-      else this.open(this.paused, this.page);
-      this.el.querySelector('[data-act=language]').focus({ preventScroll: true });
-      return;
-    }
+    if (act === 'start') return this.play(MODE_META[this.lobbyMode] ? this.lobbyMode : 'tdm');
     if (act === 'leave') {
       g.started = false; g.hud.show(false); g.match.abandon();
       this.open(false);
@@ -370,59 +372,99 @@ export class Menu {
   renderProfile() {
     const c = this.s.career;
     const L = levelInfo(c.xp);
-    this.el.querySelector('#menuProfile').innerHTML = `
+    const html = `
       <div class="lvl"><b>${L.lvl}</b><span>${tr('LVL')}</span></div>
       <div class="pinfo"><div class="rank">${tr(rankName(L.lvl))}</div>
         <div class="xpbar"><i style="transform:scaleX(${L.frac.toFixed(3)})"></i></div>
-        <div class="xptxt">${L.into.toLocaleString()} / ${L.need.toLocaleString()} ${zh ? `经验 · ${c.matches} 局 · 击败 ${c.kills} 人` : `XP · ${c.matches} matches · ${c.kills} kills`}</div></div>`;
+        <div class="xptxt">${L.into.toLocaleString()} / ${L.need.toLocaleString()} ${tr('XP')} · ${c.matches} ${tr('matches')} · ${c.kills} ${tr('kills')}</div></div>`;
+    const side = this.el?.querySelector?.('#menuProfile');
+    if (side) side.innerHTML = html;
+    const hero = this.el?.querySelector?.('#lobbyProfile');
+    if (hero) hero.innerHTML = html;
   }
 
   // ---------------------------------------------------------------- pages
   homeHtml() {
-    const range = this.paused && this.game.mode?.range;
+    const range = this.paused && this.game?.mode?.range;
     const touch = !!this.game?.input?.touchMode;
     const lo = this.s.loadout;
+    const selected = MODE_META[this.lobbyMode] ? this.lobbyMode : 'tdm';
+    const selMode = NAV.find((n) => n.act === selected);
+    const modes = NAV.filter((n) => n.play);
     const wcard = (id, slotLabel) => {
       const def = WEAPONS[id];
       const { att } = computeStats(id, { ...def.defaults, ...lo.attachments[id] });
-      const list = SLOTS.filter((sl) => att[sl]).map((sl) => `<span>${esc(tr(ATTACHMENTS[att[sl]]?.name ?? ''))}</span>`).join('');
+      const list = SLOTS.filter((sl) => att[sl]) .map((sl) => `<span>${esc(tr(ATTACHMENTS[att[sl]]?.name ?? ''))}</span>`).join('');
       return `<div class="wcard" data-act="gunsmith"><div class="slotlbl">${tr(slotLabel)}</div><div class="wn">${esc(def.name)}</div><div class="wc">${esc(tr(def.cls))}</div><div class="atts">${list || `<span class="dim">${tr('No attachments')}</span>`}</div></div>`;
     };
     const d = DIFFICULTY[this.s.botDifficulty]?.label ?? '';
-    return `<div class="card hero"><h3>${tr('Loadout')}</h3><div class="loadout">${wcard(lo.primary, 'PRIMARY')}${wcard(lo.secondary, 'SECONDARY')}
-        <div class="wcard eq"><div class="slotlbl">${tr('LETHAL')}</div><div class="wn">${tr('Frag ×2')}</div><div class="wc">${touch ? (zh ? '按住手雷按钮 · 倒计时 3.2 秒' : 'Hold Frag to cook · 3.2s fuse') : (zh ? '按住 G · 倒计时 3.2 秒' : 'Hold G to cook · 3.2s fuse')}</div>${range ? '' : `<div class="atts"><span>${tr('Killstreak · UAV at 4')}</span></div>`}</div></div></div>
-      <div class="card"><h3>${tr('Briefing')}</h3><div class="brief">
-        <div><b>${tr('Ironline Depot')}</b><span>${touch
-          ? (zh ? `点击顶部<kbd class="touch-key">地图</kbd>按钮查看路线图。东侧货场可以走天桥，也可以从桥下穿过。` : `Tap <kbd class="touch-key">Map</kbd> in the top bar for the route map. In the east yard, cross the bridge or take the paths underneath.`)
-          : (zh ? `按住 <kbd>M</kbd> 查看路线图。东侧货场可以走天桥，也可以从桥下穿过。` : `Hold <kbd>M</kbd> for the route map. In the east yard, cross the bridge or take the paths underneath.`)}</span></div>
-        ${range
-          ? `<div><b>${tr('Shooting Range')}</b><span>${touch
-            ? (zh ? `命中得 50 分，靶心得 100 分，移动靶分数翻倍。点击顶部<kbd class="touch-key">记分板</kbd>查看统计，点击<kbd class="touch-key">重置靶场</kbd>重新开始。` : `Hits score 50 points or 100 for a bullseye. Moving targets double the score. Tap <kbd class="touch-key">Scoreboard</kbd> for stats or <kbd class="touch-key">Range Reset</kbd> to restart.`)
-            : (zh ? `命中得 50 分，靶心得 100 分，移动靶分数翻倍。按住 <kbd>Tab</kbd> 查看统计，按 <kbd>${esc(range.resetKey)}</kbd> 重新开始。` : `Hits score 50 points or 100 for a bullseye. Moving targets double the score. Hold <kbd>Tab</kbd> for stats or press <kbd>${esc(range.resetKey)}</kbd> to restart.`)}</span></div>`
-          : `<div><b>${zh ? `电脑玩家 · ${esc(tr(d))}</b><span>团队模式为 ${this.s.botCount} 对 ${this.s.botCount}。电脑玩家会对声音作出反应，也会绕行和寻找掩护。` : `Bots · ${esc(d)}</b><span>Team modes are ${this.s.botCount}v${this.s.botCount}. Bots react to gunfire and footsteps, flank and take cover.`}</span></div>`}
-        <div><b>${tr('Movement')}</b><span>${touch
-          ? (zh ? `推动<kbd class="touch-key">左摇杆</kbd>移动，双击前推可战术冲刺。冲刺时按<kbd class="touch-key">蹲下</kbd>滑铲，按<kbd class="touch-key">趴下</kbd>卧倒，按<kbd class="touch-key">跳跃</kbd>翻越障碍。` : `Drag the <kbd class="touch-key">Left stick</kbd> to move; double-push forward to tactical sprint. Tap <kbd class="touch-key">Crouch</kbd> to slide mid-sprint, <kbd class="touch-key">Prone</kbd> to go prone and <kbd class="touch-key">Jump</kbd> to vault a ledge.`)
-          : (zh ? `双击 <kbd>Shift</kbd> 加速冲刺。按 <kbd>C</kbd> 蹲下，冲刺时按可滑铲。按 <kbd>Z</kbd> 趴下，按 <kbd>Space</kbd> 翻越障碍。` : `Double-tap <kbd>Shift</kbd> to sprint faster. Press <kbd>C</kbd> to crouch or slide mid-sprint, <kbd>Z</kbd> to go prone and <kbd>Space</kbd> to vault a ledge.`)}</span></div>
-      </div></div>`;
+    return `<div class="lobby">
+      <section class="lobby-hero">
+        <div class="hero-art" aria-hidden="true"><i></i><i></i><i></i><span class="hero-grid"></span></div>
+        <div class="hero-copy">
+          <span class="hero-kicker">${tr('CALL OF FORCES')} <b>${tr('DEPOT SECTOR')}</b></span>
+          <h2 class="hero-title">${tr('CALL OF FORCES')}</h2>
+          <p class="hero-sub">${tr('Choose a mode, lock in your loadout and deploy into the yard.')}</p>
+          <div class="hero-actions">
+            <button type="button" class="lobby-start" data-act="start"><span class="start-ico" aria-hidden="true">▶</span><span class="start-txt">${tr('START')}</span><span class="start-mode">${tr(selMode.label)}</span></button>
+            <div class="hero-profile" id="lobbyProfile"></div>
+          </div>
+        </div>
+      </section>
+      <section class="lobby-modes" aria-label="${tr('Game modes')}">
+        ${modes.map((n, i) => {
+          const meta = MODE_META[n.act];
+          const on = n.act === selected;
+          return `<button type="button" class="mode-card ${meta.art} ${on ? 'sel' : ''}" data-mode="${n.act}" aria-pressed="${on}" style="--i:${i}">
+            <span class="mode-top"><span class="mode-idx">0${i + 1}</span><span class="mode-tag">${tr(meta.tag)}</span></span>
+            <span class="mode-art" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="mode-name">${tr(n.label)}</span>
+            <span class="mode-desc">${tr(n.sub)}</span>
+            <span class="mode-pick">${on ? tr('SELECTED') : tr('SELECT MODE')}</span>
+          </button>`;
+        }).join('')}
+      </section>
+      <div class="lobby-grid">
+        <section class="card lobby-loadout"><h3>${tr('Loadout')}</h3><div class="loadout">${wcard(lo.primary, 'PRIMARY')}${wcard(lo.secondary, 'SECONDARY')}
+          <div class="wcard eq"><div class="slotlbl">${tr('LETHAL')}</div><div class="wn">${tr('Frag ×2')}</div><div class="wc">${touch ? tr('Hold Frag to cook · 3.2s fuse') : tr('Hold G to cook · 3.2s fuse')}</div>${range ? '' : `<div class="atts"><span>${tr('Killstreak · UAV at 4')}</span></div>`}</div></div></section>
+        <section class="card lobby-brief"><h3>${tr('Briefing')}</h3><div class="brief">
+          <div><b>${tr('Call of Forces Depot')}</b><span>${touch
+            ? `Tap <kbd class="touch-key">Map</kbd> in the top bar for the route map. In the east yard, cross the bridge or take the paths underneath.`
+            : `Hold <kbd>M</kbd> for the route map. In the east yard, cross the bridge or take the paths underneath.`}</span></div>
+          ${range
+            ? `<div><b>${tr('Shooting Range')}</b><span>${touch
+              ? `Hits score 50 points or 100 for a bullseye. Moving targets double the score. Tap <kbd class="touch-key">Scoreboard</kbd> for stats or <kbd class="touch-key">Range Reset</kbd> to restart.`
+              : `Hits score 50 points or 100 for a bullseye. Moving targets double the score. Hold <kbd>Tab</kbd> for stats or press <kbd>${esc(range.resetKey)}</kbd> to restart.`}</span></div>`
+            : `<div><b>Bots · ${esc(d)}</b><span>Team modes are ${this.s.botCount}v${this.s.botCount}. Bots react to gunfire and footsteps, flank and take cover.</span></div>`}
+          <div><b>${tr('Movement')}</b><span>${touch
+            ? `Drag the <kbd class="touch-key">Left stick</kbd> to move; double-push forward to tactical sprint. Tap <kbd class="touch-key">Crouch</kbd> to slide mid-sprint, <kbd class="touch-key">Prone</kbd> to go prone and <kbd class="touch-key">Jump</kbd> to vault a ledge.`
+            : `Double-tap <kbd>Shift</kbd> to sprint faster. Press <kbd>C</kbd> to crouch or slide mid-sprint, <kbd>Z</kbd> to go prone and <kbd>Space</kbd> to vault a ledge.`}</span></div>
+        </div></section>
+      </div>
+      <div class="lobby-dock" role="group" aria-label="${tr('Field panels')}">
+        <button type="button" class="dock-btn" data-act="gunsmith"><span>${tr('Gunsmith')}</span><small>${tr('Loadout & attachments')}</small></button>
+        <button type="button" class="dock-btn" data-act="settings"><span>${tr('Settings')}</span><small>${tr('Mouse · video · audio · bots')}</small></button>
+        <button type="button" class="dock-btn" data-act="controls"><span>${tr('Controls')}</span><small>${tr('Keys & field notes')}</small></button>
+        <button type="button" class="dock-btn" data-act="credits"><span>${tr('Credits')}</span><small>${tr('Assets & licences')}</small></button>
+      </div>
+    </div>`;
   }
 
   controlsHtml() {
     if (this.game?.input?.touchMode) {
       const row = (keys, text) => `<div class="krow"><span class="keys"><kbd class="touch-key">${tr(keys)}</kbd></span><span>${tr(text)}</span></div>`;
       return `<div class="card"><h3>${tr('Touch controls')}</h3><div class="kgrid">
-        <div>${row('Left stick', 'Move · push past the ring to sprint · double-push for tactical sprint')}${row('Right side', 'Drag to look · optional gyro fine-tuning')}${row('Fire', 'Right fire button · enable Left fire for claw grip')}${row('ADS', 'Tap to aim · hold Breath while scoped')}${row('Zoom', 'Tap to switch 4× / 8× on variable scopes')}</div>
+        <div>${row('Left stick', 'Move · push past the ring to sprint · double-push for tactical sprint')}${row('Right side', 'Drag to look · optional gyro fine-tuning')}${row('Fire', 'Large bullet button · enable Left fire for claw grip')}${row('ADS', 'Tap to aim · hold Breath while scoped')}${row('Zoom', 'Tap to switch 4× / 8× on variable scopes')}</div>
         <div>${row('Jump', 'Jump · vault · mantle')}${row('Crouch', 'Crouch · slide while sprinting')}${row('Prone', 'Tap to go prone or get up')}${row('Reload', 'Reload (tactical keeps one chambered)')}${row('Mode', 'Change fire mode')}</div>
         <div>${row('Lean L', 'Tap to lean left')}${row('Lean R', 'Tap to lean right')}${row('Primary', 'Switch primary / secondary')}${row('Melee', 'Melee · backstab kills')}${row('Frag', 'Hold to cook · release to throw')}${row('Laser', 'Toggle laser when equipped')}${row('Inspect', 'Inspect weapon · tap again to lower')}</div>
       </div></div>
       <div class="card"><h3>${tr('Field notes')}</h3><div class="notes">
-        ${zh ? `<p>拖动左侧摇杆移动，推过外圈或双击前推可冲刺。右侧滑动转动视角，可在设置中开启陀螺仪辅助。</p>
-        <p>按钮可在设置 → 触控中调整大小、透明度和左手开火。瞄具倍率、屏息、激光和手雷会按当前武器自动显示。</p>
-        <p>顶部菜单可暂停、查看地图、记分板和重置靶场。切到后台会自动暂停，回来后点击继续。</p>` : `<p>Drag the left stick to move. Push past the outer ring or double-push forward to sprint. Drag the right side to look; optional gyro fine-tuning is in Settings.</p>
-        <p>Buttons can be resized, faded or mirrored with Left fire in Settings. Zoom, breath, laser and frag controls appear only when the current weapon supports them.</p>
-        <p>The top bar pauses, opens the route map, scoreboard and range reset. Switching apps pauses the match; resume from the menu.</p>`}
+        <p>Drag the floating joystick to move. Push past the outer ring or double-push forward to sprint; the Move indicator switches to Sprint.</p>
+        <p>Buttons are circular so they are easy to hit with either thumb. Open Settings → Touch controls to resize, fade or mirror them, pick a layout preset or Edit layout to drag and resize every control.</p>
+        <p>The top bar pauses, opens the route map, scoreboard and range reset. Your health, weapon and ammo sit below the minimap. Switching apps pauses the match; resume from the menu.</p>
       </div></div>`;
     }
-    const k = (key, label) => `<div class="krow"><span class="keys">${key.split(' ').map((x) => x === '/' ? (zh ? '或' : 'or') : `<kbd>${['Mouse', 'LMB', 'RMB'].includes(x) ? tr(x) : x}</kbd>`).join('')}</span><span>${tr(label)}</span></div>`;
+    const k = (key, label) => `<div class="krow"><span class="keys">${key.split(' ').map((x) => x === '/' ? 'or' : `<kbd>${['Mouse', 'LMB', 'RMB'].includes(x) ? tr(x) : x}</kbd>`).join('')}</span><span>${tr(label)}</span></div>`;
     return `<div class="card"><h3>${tr('Controls')}</h3><div class="kgrid">
       <div>${k('W A S D', 'Move')}${k('Mouse', 'Look')}${k('LMB', 'Fire')}${k('RMB', 'Aim down sights')}
       ${k('Shift', 'Sprint · double-tap tactical sprint · hold breath when scoped')}${k('Space', 'Jump · vault · mantle')}
@@ -433,11 +475,9 @@ export class Menu {
       ${k('F', 'Restart shooting range')}${k('T', 'Gunsmith while dead')}${k('Esc', 'Pause')}</div>
     </div></div>
     <div class="card"><h3>${tr('Field notes')}</h3><div class="notes">
-      ${zh ? `<p>游戏会模拟弹道和飞行时间，场景中不同材质的掩体有不同的防护效果。</p>
-      <p>游戏中的战术换弹耗时较短。冲刺结束时，角色需要短暂恢复才能开火。</p>
-      <p>电脑玩家会对脚步声和枪声作出反应。连续击败 4 名对手且未阵亡，可获得无人机支援。</p>` : `<p>Bullets are simulated projectiles with travel time and drop. Wood, plaster and thin metal can be shot through; concrete and brick stop rounds.</p>
+      <p>Bullets are simulated projectiles with travel time and drop. Wood, plaster and thin metal can be shot through; concrete and brick stop rounds.</p>
       <p>Tactical reloads are faster and keep a round chambered. Sprinting lowers your weapon — there is a short sprint-to-fire delay.</p>
-      <p>Bots hear unsuppressed gunfire and footsteps; walk or crouch to stay quiet. Four kills without dying calls in a UAV.</p>`}
+      <p>Bots hear unsuppressed gunfire and footsteps; walk or crouch to stay quiet. Four kills without dying calls in a UAV.</p>
     </div></div>`;
   }
 
@@ -502,6 +542,11 @@ export class Menu {
     <div class="card"><h3>${tr('Audio')}</h3><div class="opts">${range('volume', 'Master volume', 0, 1, 0.01, (v) => Math.round(v * 100))}</div></div>
     <div class="card"><h3>${tr('Touch controls')}</h3><div class="opts">
       ${sel('touchControls', 'Touch controls', [['auto', 'Auto'], ['on', 'On'], ['off', 'Off']], s.touchControls === false ? 'off' : s.touchControls === true ? 'on' : 'auto')}
+      ${sel('touchLayout', 'Layout', [['default', 'Default'], ['compact', 'Compact'], ['large', 'Large buttons'], ['custom', 'Custom']], s.touchLayout === 'custom' && s.touchLayoutCustom ? 'custom' : typeof s.touchLayout === 'string' && Object.hasOwn(TOUCH_LAYOUT_MAPS, s.touchLayout) ? s.touchLayout : 'default')}
+      <div class="touch-layout-actions">
+        <button type="button" class="touch-edit" data-touch-edit>${tr('Edit layout')}</button>
+        <span class="budget-note" data-touch-edit-status role="status">${tr('Drag controls to move · corner handle to resize · Save keeps the layout.')}</span>
+      </div>
       ${range('touchButtonScale', 'Button scale', 0.7, 1.4, 0.05, (v) => Math.round(v * 100) + '%')}
       ${range('touchOpacity', 'Button opacity', 0.25, 1, 0.05, (v) => Math.round(v * 100) + '%')}
       ${check('touchLeftFire', 'Left fire button', 'Claw grip')}
@@ -549,7 +594,7 @@ export class Menu {
     const seconds = (x) => x.toFixed(2) + 's';
     const ttk = [8, 25, 50].map(distance => {
       const { shots, ms } = bodyTTK(st, distance);
-      return `<div class="ttk-point"><span>${distance} m</span><span><b>${ms}</b>ms</span><span>${shots} ${zh ? '发' : shots === 1 ? 'shot' : 'shots'}</span></div>`;
+      return `<div class="ttk-point"><span>${distance} m</span><span><b>${ms}</b>ms</span><span>${shots} ${shots === 1 ? 'shot' : 'shots'}</span></div>`;
     }).join('');
     return `<div class="gs">
       <div class="card"><h3>${tr('Primary')}</h3><div class="wlist">${list(PRIMARY_LIST, 'primary')}</div>
@@ -568,8 +613,8 @@ export class Menu {
         ${bar(st.pellets > 1 ? 'Pellet spread' : 'Hip spread', st.hipSpread, base.hipSpread, 7, true, (x) => x.toFixed(1) + '°')}
         ${bar('ADS spread', st.adsSpread, base.adsSpread, st.pellets > 1 ? 7 : 1, true, (x) => x.toFixed(2) + '°')}
       </div><div class="ttk">
-        <div class="ttk-label"><span>${zh ? '理论击败用时 · 躯干 · 100 生命值' : 'Ideal body TTK · 100 HP'} · ${tr(st.modes[0])}${st.pellets > 1 ? (zh ? ' · 全部命中' : ' · all pellets') : ''}</span>
-          ${st.modes.length > 1 ? `<span>${zh ? '其他模式' : 'Also'} ${st.modes.slice(1).map(tr).join(' / ')}</span>` : ''}${st.suppressed ? `<span class="sup">${tr('Suppressed')}</span>` : ''}</div>
+        <div class="ttk-label"><span>${tr('Ideal body TTK · 100 HP')} · ${tr(st.modes[0])}${st.pellets > 1 ? tr(' · all pellets') : ''}</span>
+          ${st.modes.length > 1 ? `<span>${tr('Also')} ${st.modes.slice(1).map(tr).join(' / ')}</span>` : ''}${st.suppressed ? `<span class="sup">${tr('Suppressed')}</span>` : ''}</div>
         ${ttk}
       </div></div>
     </div>`;
@@ -600,13 +645,12 @@ export class Menu {
       shaderUniforms: 'Reading shader data', rosterSetup: 'Preparing match' }[timing.lastHang?.phase] || 'Game loop';
     const response = timing.lastHang?.responseAfterMs;
     label.textContent = tr(response ? 'Last stall' : timing.lastHang ? 'Unresponsive frame' : 'Match frame times');
-    const gap = zh ? (response ? `停顿 ${(response / 1000).toFixed(1)} 秒` : '停顿超过 5 秒') : response ? `${(response / 1000).toFixed(1)}s gap` : '5s+ gap';
+    const gap = response ? `${(response / 1000).toFixed(1)}s gap` : '5s+ gap';
     const pace = timing.pacing?.();
     const info = timing.lastHang ? tr(phase) + ' · ' + gap :
-      zh ? `平均 ${(timing.elapsed / timing.frames).toFixed(1)} ms · 峰值 ${timing.peak.toFixed(1)} ms` :
       `${(timing.elapsed / timing.frames).toFixed(1)} ms avg · ${timing.peak.toFixed(1)} ms peak`;
     this.main.querySelector('#timingSummary').textContent = info +
-      (pace?.p10Fps != null ? ` · ${pace.p10Fps} FPS P10 ${zh ? `（最近 ${pace.frames} 帧）` : `(last ${pace.frames})`}` : '');
+      (pace?.p10Fps != null ? ` · ${pace.p10Fps} FPS P10 (last ${pace.frames})` : '');
   }
 
   bindPage() {
@@ -692,7 +736,11 @@ export class Menu {
       } else {
         if (key === 'touchControls') s.touchControls = el.dataset.v === 'auto' ? null : el.dataset.v === 'on';
         else if (key === 'targetFps') s.targetFps = Number(el.dataset.v);
-        else s[key] = el.dataset.v;
+        else if (key === 'touchLayout') {
+          const v = el.dataset.v;
+          if (v === 'custom' && !s.touchLayoutCustom) s.touchLayoutCustom = cloneTouchLayout(resolveTouchLayout(s));
+          s.touchLayout = (v === 'custom' || Object.hasOwn(TOUCH_LAYOUT_MAPS, v)) ? v : 'default';
+        } else s[key] = el.dataset.v;
         if (key === 'scopeMode') g.applyScopeMode();
         if (key === 'upscaling') s.upscalingAuto = false;
         if (key === 'renderBudget') {
@@ -705,6 +753,11 @@ export class Menu {
         if (key === 'touchControls' || key === 'touchAimAssist') {
           g.touch?.applySettings?.();
           g.syncTouchControls?.();
+        }
+        if (key === 'touchLayout') {
+          g.touch?.applySettings?.();
+          const note = m.querySelector('[data-touch-edit-status]');
+          if (note) note.textContent = tr('Drag controls to move · corner handle to resize · Save keeps the layout.');
         }
       }
       el.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === el));
@@ -720,6 +773,7 @@ export class Menu {
     m.querySelector('[data-touch-reset]')?.addEventListener('click', () => {
       Object.assign(s, {
         touchControls: null, touchButtonScale: 1, touchOpacity: 0.88, touchLeftFire: false,
+        touchLayout: 'default', touchLayoutCustom: null,
         touchAimAssist: 'low', touchGyro: false, haptics: true,
       });
       g.audio?.ui?.('click');
@@ -728,6 +782,22 @@ export class Menu {
       g.touch?.applySettings?.();
       if (this.page === 'settings' || this.page === 'controls') this.renderPage();
     });
+    m.querySelector('[data-touch-edit]')?.addEventListener('click', () => {
+      const note = m.querySelector('[data-touch-edit-status]');
+      if (!g.touch || typeof g.touch.beginEdit !== 'function') {
+        if (note) note.textContent = tr('Turn on Touch controls first, then edit the layout.');
+        return;
+      }
+      g.audio?.ui?.('click');
+      if (g.touch.beginEdit() === false && note) note.textContent = tr('Layout editing needs an active touch screen.');
+    });
+    m.querySelectorAll('[data-mode]').forEach((el) => el.addEventListener('click', () => {
+      const act = el.dataset.mode;
+      if (!NAV.some((n) => n.play && n.act === act)) return;
+      this.lobbyMode = act;
+      g.audio?.ui?.('click');
+      if (this.page === 'home') this.renderPage();
+    }));
     m.querySelector('[data-bench]')?.addEventListener('click', () => {
       if (g.started) return;
       g.audio.ui('click');
@@ -792,7 +862,7 @@ export class Menu {
     c.xp += xpGain; c.matches++; if (result === 'VICTORY') c.wins++;
     c.kills += p.stats.kills; c.deaths += p.stats.deaths;
     saveSettings(this.s);
-    // Only award XP on match completion, including when the results change language.
+    // Only award XP on match completion.
     this.endData = { result, before, after: levelInfo(c.xp), xpGain, winBonus };
     this.renderEnd();
   }
@@ -813,14 +883,14 @@ export class Menu {
       ? `<div class="eboards"><div class="ta"><h4><span>${tr('FRIENDLY')}</span><b>${g.mode.score[p.team]}</b></h4><table>${thead}${teamRows(sorted.filter((a) => a.team === p.team))}</table></div><div class="tb"><h4><span>${tr('ENEMY')}</span><b>${g.mode.score[1 - p.team]}</b></h4><table>${thead}${teamRows(sorted.filter((a) => a.team !== p.team))}</table></div></div>`
       : `<div class="eboards one"><div><table>${thead}${teamRows(sorted)}</table></div></div>`;
     this.main.innerHTML = `<div class="endscreen ${resCls}">
-      <div class="result"><div class="rtxt">${tr(result)}</div><div class="rsub">${esc(tr(g.mode.name))} · ${g.mode.teams ? `${g.mode.score[p.team]} — ${g.mode.score[1 - p.team]}` : zh ? `第 ${place} 名，共 ${sorted.length} 人` : `PLACED #${place} OF ${sorted.length}`}</div></div>
+      <div class="result"><div class="rtxt">${tr(result)}</div><div class="rsub">${esc(tr(g.mode.name))} · ${g.mode.teams ? `${g.mode.score[p.team]} — ${g.mode.score[1 - p.team]}` : `PLACED #${place} OF ${sorted.length}`}</div></div>
       <div class="card"><h3>${tr('Your match')}</h3><div class="estats">
         ${stat('SCORE', p.stats.score, 0)}${stat('KILLS', p.stats.kills, 1)}${stat('DEATHS', p.stats.deaths, 2)}${stat('K/D', kd, 3)}
         ${stat('ACCURACY', acc + '%', 4)}${stat('HEADSHOTS', ms.headshots, 5)}${stat('BEST STREAK', ms.bestStreak, 6)}${stat('ASSISTS', p.stats.assists, 7)}
       </div>
       ${medals.length ? `<div class="emedals">${medals.map(([k, n], i) => `<div class="em" style="--i:${i}">${medalSvg(k, 52)}<span>${tr(MEDALS[k].title)}</span>${n > 1 ? `<b>×${n}</b>` : ''}</div>`).join('')}</div>` : `<div class="emedals none">${tr('No medals this time — chain kills, land headshots and break streaks to earn them.')}</div>`}
       <div class="exp"><div class="xl"><b class="lv">${before.lvl}</b><span>${tr('LVL')}</span></div><div class="xb"><div class="xpbar big"><i class="prev" style="transform:scaleX(${before.frac.toFixed(3)})"></i><i class="gain"></i></div>
-        <div class="xptxt"><span>+${xpGain.toLocaleString()} ${zh ? '经验' : 'XP'}</span><span class="dim">${zh ? '本局得分' : 'MATCH'} ${p.stats.score} · ${tr(result === 'VICTORY' ? 'WIN' : result === 'DRAW' ? 'DRAW' : 'COMPLETION')} +${winBonus}</span></div></div></div>
+        <div class="xptxt"><span>+${xpGain.toLocaleString()} XP</span><span class="dim">MATCH ${p.stats.score} · ${tr(result === 'VICTORY' ? 'WIN' : result === 'DRAW' ? 'DRAW' : 'COMPLETION')} +${winBonus}</span></div></div></div>
       </div>
       <div class="card"><h3>${tr('Scoreboard')}</h3>${boards}</div>
     </div>`;

@@ -11,7 +11,7 @@ import { BootCompileTimeout } from './render/BootCompile.js';
 import { FrameRecovery } from './render/FrameRecovery.js';
 import { Menu, loadSettings, saveSettings } from './ui/Menu.js';
 
-import { initLanguage, tr, zh } from './ui/i18n.js';
+import { initLanguage, tr } from './ui/i18n.js';
 
 if (document.documentElement) initLanguage();
 const settings = loadSettings();
@@ -19,23 +19,9 @@ const canvas = document.getElementById('game');
 const loading = document.getElementById('loading');
 const bar = loading.querySelector('.bar i');
 const msg = loading.querySelector('.msg');
-if (document.documentElement) {
-  loading.querySelector('.tag').textContent = tr('TACTICAL SHOOTER');
-  msg.textContent = zh ? '正在加载' : 'Loading';
-}
-const TIPS = zh ? [
-  '按住 M 查看仓库的三条路线和办公楼二层。',
-  '仓库争夺模式下，双方同时站在中庭圈内时，占领计时会暂停。',
-  '东侧货场的坡道通往天桥，也可以从桥下穿过。',
-  '按 Z 趴下，按 C 切换到蹲姿。',
-  '靠近敞开的窗户，按空格键翻越窗台。',
-  '双击 Shift 加速冲刺，冲刺时按 C 滑铲。',
-  '靠近矮墙时按空格键可以翻越。',
-  '按住 Tab 查看记分板和靶场统计。',
-  '连续击败 4 名对手且未阵亡，可获得无人机支援。',
-  '按 Esc 暂停，可在菜单里调整画质和鼠标灵敏度。',
-  '在主菜单点击模式或按数字键 1–4 开始游戏。',
-] : [
+if (document.documentElement) loading.querySelector('.tag').textContent = tr('TACTICAL SHOOTER');
+msg.textContent = 'Loading';
+const TIPS = [
   'Hold M to check the three lanes and upper floors on the depot map.',
   'In Depot Control, the clock stops while both teams are in the courtyard ring.',
   'Take the east yard ramps to cross above the containers, or slip underneath.',
@@ -48,21 +34,15 @@ const TIPS = zh ? [
   'Tactical reloads keep a round chambered and are faster.',
   'Bots hear footsteps and gunfire. Walk with Alt or crouch to move quietly.',
 ];
-const TOUCH_TIPS = zh ? [
-  '拖动左侧摇杆移动，双击前推或推过外圈可冲刺。',
-  '顶部栏可暂停、打开地图、查看记分板和重置靶场。',
-  '点击 ADS 切换瞄准，开镜后按住屏息稳定狙击镜。',
-  '可变倍率瞄具可点击倍率按钮在 4× 和 8× 之间切换。',
-  '按钮大小、透明度、左手开火和陀螺仪可在设置 → 触控操作中调整。',
-] : [
-  'Drag the left stick to move; push past the ring or double-push forward to sprint.',
+const TOUCH_TIPS = [
+  'Drag the floating stick to move; push past the ring or double-push forward to sprint.',
   'The top bar pauses, opens the route map, scoreboard and range reset.',
   'Tap ADS to aim. Hold Breath while scoped to steady the lens.',
   'Variable optics switch between 4× and 8× with the Zoom button.',
-  'Button size, opacity, left fire and gyro live in Settings → Touch controls.',
+  'Rearrange button positions and size from Settings → Touch controls → Edit layout.',
 ];
 const tips = touchControlsEnabled(settings) ? TOUCH_TIPS : TIPS;
-loading.querySelector('.tip').textContent = (zh ? '提示 · ' : 'TIP · ') + tips[(Math.random() * tips.length) | 0];
+loading.querySelector('.tip').textContent = 'TIP · ' + tips[(Math.random() * tips.length) | 0];
 
 const game = new Game(canvas, settings);
 window.__game = game; // debugging / automated playtests
@@ -84,16 +64,13 @@ async function boot() {
   try {
     const ready = await game.init((p, label) => {
       bar.style.width = `${Math.round(p * 100)}%`;
-      if (zh) {
-        const stage = tr(label);
-        msg.textContent = `${stage && stage !== label ? stage : '正在加载资源'} · ${Math.floor(p * 100)}%`;
-      } else if (label) msg.textContent = String(label).split('/').pop().replace(/\.(glb|gltf|jpg|hdr|ogg)$/, '');
+      if (label) msg.textContent = String(label).split('/').pop().replace(/\.(glb|gltf|jpg|hdr|ogg)$/, '');
     });
     if (ready === false || game.renderer?.renderer?.getContext?.()?.isContextLost?.()) return;
   } catch (e) {
     console.error(e);
     if (e instanceof BootCompileTimeout) return recovery.shaderTimeout();
-    msg.textContent = (zh ? '加载失败，' : 'Failed to load: ') + e.message;
+    msg.textContent = 'Failed to load: ' + e.message;
     return;
   }
   if (recovery.blocked) return;
@@ -131,7 +108,7 @@ async function boot() {
     const want = supported && touchControlsEnabled(game.settings);
     if (want) {
       if (!game.touch) {
-        try { game.touch = new TouchControls(game, { onPause: () => pauseGame() }); }
+        try { game.touch = new TouchControls(game, { onPause: () => pauseGame(), onSave: () => saveSettings(game.settings) }); }
         catch (error) { console.warn('Touch controls unavailable', error); game.touch = null; }
       } else {
         game.touch.applySettings?.();
